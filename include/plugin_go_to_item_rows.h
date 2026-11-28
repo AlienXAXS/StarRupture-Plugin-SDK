@@ -99,14 +99,15 @@ namespace GoToItemRows
 	// The columns of the table DrawLocations draws its rows into: a fixed tick
 	// column, a stretch name column, a fixed column for the Locations/Close button
 	// and the distances, and a fixed column for "Only". Columns the caller's own
-	// table has between them stay empty. Setup defaults: the five-column list with
-	// a colour swatch in column 1.
+	// table has between them stay empty. The defaults match BeginLocationsTable:
+	// four columns, 0 to 3. A caller whose own table is laid out differently
+	// passes its own Columns.
 	struct Columns
 	{
 		int tick = 0;
-		int name = 2;
-		int distance = 3;
-		int only = 4;
+		int name = 1;
+		int distance = 2;
+		int only = 3;
 	};
 
 	namespace detail
@@ -126,7 +127,7 @@ namespace GoToItemRows
 
 		// A checkbox that is disabled while `blocked`, with `tip` as its tooltip. The
 		// group keeps the tooltip working over the disabled checkbox. Returns true
-// when the box was clicked; `ticked` then holds the new state. When given,
+	// when the box was clicked; `ticked` then holds the new state. When given,
 		// `tipShown` is set to true if `tip` was shown as the tooltip this frame.
 		inline bool GuardedCheckbox(IModLoaderImGui* imgui, const char* id, bool& ticked, bool blocked, const char* tip,
 			bool* tipShown = nullptr)
@@ -404,7 +405,7 @@ namespace GoToItemRows
 	}
 
 	// Starts a table for DrawLocations when the caller has none of its own: four
-	// columns, tick, name, distance and "Only", which is Columns{ 0, 1, 2, 3 }.
+	// columns, tick, name, distance and "Only", which is the default Columns.
 	// Returns false when the table is not shown; otherwise end it with EndTable.
 	inline bool BeginLocationsTable(IModLoaderImGui* imgui, const char* id)
 	{
@@ -521,9 +522,13 @@ namespace GoToItemRows
 	// one row per location (a tick, its name, its distance and "Only").
 	//
 	// It adds rows to the table the caller has open, in the columns `columns` names
-	// (a caller with no table of its own uses BeginLocationsTable and Columns{ 0, 1,
-	// 2, 3 }). `locations` is the target's locations, nearest first, as
-	// ListTargetSources gives them, with the ticked ones marked; `open` is the
+	// (a caller with no table of its own uses BeginLocationsTable and the default
+	// Columns; a caller with another layout passes its own). `locations` is the
+	// target's locations as ListTargetSources gives them, with the ticked ones
+	// marked: the nearest first, then any ticked ones beyond them. A location
+	// with distanceMeters below 0 has no known position; its distance column shows
+	// a dim "-".
+	// `locations` may be null only when `count` is 0. `open` is the
 	// caller's, flipped by the button and kept between frames. idScope must differ
 	// per target. A click sets `out` to Select (Nearest, or Only on a location) or
 	// AddPick or RemovePick (a tick), carrying the target's kind and key. A
@@ -533,7 +538,7 @@ namespace GoToItemRows
 		const Location* locations, int count, bool& open, const char* capTip, Action& out,
 		const Columns& columns = Columns())
 	{
-		if (count < 0)
+		if (count < 0 || !locations)
 			count = 0;
 		imgui->PushIDStr(detail::Safe(idScope));
 
@@ -634,7 +639,7 @@ namespace GoToItemRows
 	// so the field never changes width while the player types. buf (bufSize bytes)
 	// is the text. The theme's cell padding is for data tables: here it would add to
 	// the window's own padding and set the button well off the field, so the
-	// horizontal padding is set to 4 for this row. `focusRequest` true gives the
+	// horizontal padding (X only; the theme's vertical padding stays) is set to 4 for this row. `focusRequest` true gives the
 	// field the keyboard focus this frame; the clear button sets it, so typing can
 	// go on. `id` is the field's label ("##" hides it); `hint` is the grey text
 	// shown while it is empty. Highlight or scroll state the caller keeps for the
@@ -646,8 +651,10 @@ namespace GoToItemRows
 		char* buf, size_t bufSize, const char* hint, bool& focusRequest)
 	{
 		SearchFieldResult result;
+		if (!buf || bufSize == 0)
+			return result;
 		imgui->PushIDStr(detail::Safe(idScope));
-		imgui->PushStyleVarVec2(kStyleVarCellPadding, 4.0f, 0.0f);
+		imgui->PushStyleVarX(kStyleVarCellPadding, 4.0f);
 		if (imgui->BeginTable("##search", 2, 0))
 		{
 			imgui->TableSetupColumn("##field", kColumnWidthStretch, 1.0f);

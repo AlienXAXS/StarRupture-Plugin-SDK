@@ -121,7 +121,7 @@
 // so callers read them instead of hard-coding)
 // ---------------------------------------------------------------------------
 #define GOTOITEM_MAX_TRACKED_ITEMS      7   // the fewest a provider allows; colours repeat after 7
-#define GOTOITEM_MAX_SOURCES_PER_ITEM  16   // most sources a list call returns per item
+#define GOTOITEM_MAX_SOURCES_PER_ITEM  16   // nearest sources listed per item; from version 3, ticked locations come on top (see ListTargetSources)
 #define GOTOITEM_MAX_SCREEN_PER_ITEM    3   // nearest sources drawn on screen per item
 #define GOTOITEM_KEY_CHARS             96   // UniqueItemName buffer, incl. NUL
 #define GOTOITEM_NAME_CHARS            64   // display names, incl. NUL
@@ -328,9 +328,12 @@ struct GoToItemApi
 	uint32_t (*ListTracked)(GoToTrackedItem* out, uint32_t elementSize, uint32_t max);
 
 	// Sources of an item, nearest first (so index 0 is the nearest while no
-	// pick is set), capped at maxSourcesPerItem. Same copy and return
-	// convention as ListTracked. Works for an item that is not tracked too
-	// (feeds a picker before the user commits).
+	// pick is set). Same copy and return convention as ListTracked, so the return
+	// value is the total and can exceed `max`: clamp to your own capacity. For a
+	// tracked item the total is that of ListTargetSources (the nearest
+	// maxSourcesPerItem plus any ticked locations beyond them, from version 3); for
+	// an item that is not tracked it is the nearest maxSourcesPerItem at most. Works
+	// for an item that is not tracked too (feeds a picker before the user commits).
 	uint32_t (*ListSources)(const char* itemKey, GoToSource* out, uint32_t elementSize, uint32_t max);
 
 	// --- nearest + picker -----------------------------------------------------
@@ -377,12 +380,25 @@ struct GoToItemApi
 	// `elementSize` is the caller's sizeof(GoToTarget): each element is written at
 	// that stride and cut to it. At most `capacity` elements are written; *outCount
 	// is how many exist in all (it may exceed capacity). out may be null with
-	// capacity 0 to just count.
+	// capacity 0 to just count. From version 3 a target's sourceCount counts its
+	// ticked locations too, so it equals the total ListTargetSources reports.
 	int32_t (*ListTargets)(GoToTarget* out, uint32_t elementSize, uint32_t capacity, uint32_t* outCount);
-	// The locations of one target, nearest first: the nearest maxSourcesPerItem, plus
-	// every ticked location even when it lies beyond them. Same
-	// convention (elementSize = the caller's sizeof(GoToSource)). Also for a target
-	// that is not tracked, where GoToItem can know it.
+	// The locations of one target. Same convention as ListTargets (elementSize = the
+	// caller's sizeof(GoToSource)). Also for a target that is not tracked, where
+	// GoToItem can know it.
+	//   - Order: the nearest maxSourcesPerItem first, nearest first. From version 3
+	//     the ticked locations the nearest ones leave out follow, nearest first among
+	//     themselves, then ticked locations with no known position last, in the
+	//     order they were ticked. Every ticked one carries GOTO_SOURCE_SELECTED.
+	//   - *outCount is the TOTAL, extras included. From version 3 it can exceed
+	//     maxSourcesPerItem (16 nearest plus a ticked one beyond them is 17), so a
+	//     caller that sized its buffer to maxSourcesPerItem must clamp its loop to
+	//     its own capacity. At most `capacity` entries are written, and no slot past
+	//     them is touched.
+	//   - A ticked location whose position is unknown (never seen, or hidden by
+	//     "hide locations in fog" while it is fogged) stays listed so it can be
+	//     unticked. It is marked by x = y = z = 0 and distanceMeters below 0 (draw it
+	//     as "-" or blank); a hidden one also has an empty name.
 	int32_t (*ListTargetSources)(uint32_t kind, const char* key, GoToSource* out, uint32_t elementSize, uint32_t capacity, uint32_t* outCount);
 	// Like SelectSource, for any kind. sourceKey 0 = follow the nearest.
 	int32_t (*SelectTargetSource)(uint32_t kind, const char* key, uint64_t sourceKey);
@@ -415,6 +431,10 @@ struct GoToItemApi
 	//     asked for. outCount may be null.
 	//   - At most `capacity` rows are written. Row i is written at
 	//     (char*)out + i * elementSize, so the stride is the caller's elementSize.
+	//   - Read each row with min(row.size, your own sizeof(GoToSearchRow)) bytes: a
+	//     caller built against an older header can meet a row.size larger than its
+	//     struct, and one built against a later header a smaller one. Fields past
+	//     row.size are not there.
 	//   - elementSize is the caller's sizeof(GoToSearchRow). The smallest elementSize
 	//     accepted is the version-3 sizeof, 312 bytes: anything smaller with a
 	//     non-null `out` and a non-zero capacity is GOTO_BAD_ARGUMENT and nothing is
@@ -426,12 +446,23 @@ struct GoToItemApi
 	//   - key, displayName and hint are always NUL-terminated (the text is cut when it
 	//     does not fit its buffer); unused bytes after the NUL are zero.
 	//   - out == null or capacity == 0 writes nothing and still sets *outCount: a
-	//     count-only call.
+	//     count-only call. elementSize is not checked then.
+	//   - capacity * elementSize is never formed, so a large capacity cannot overflow;
+	//     only min(total, capacity) rows are written. Give a buffer of at least that
+	//     many rows.
+	//   - elementSize need not be a multiple of 4 (or of the struct's alignment): rows
+	//     are written byte by byte at the stride.
+	//   - "Any case" is ASCII only: A-Z match a-z, bytes of 0x80 and above are never
+	//     folded, so an accented capital does not match its lower-case form.
+	//   - The query has no length limit; a long one simply matches nothing.
 	//
 	// The list is built on the game tick about once a second while someone asks.
 	// Until the first build after a pause the result is GOTO_NOT_READY (and
 	// *outCount is 0); GOTO_FEATURE_OFF (and 0) when the item list cannot be built on
-	// this game build; otherwise GOTO_OK.
+	// this game build; otherwise GOTO_OK. On GOTO_NOT_READY, GOTO_OFF and
+	// GOTO_FEATURE_OFF nothing is written to `out` and *outCount is 0. When more
+	// than one result applies the order is GOTO_OFF, then GOTO_BAD_ARGUMENT (a small
+	// elementSize), then GOTO_FEATURE_OFF, then GOTO_NOT_READY.
 	int32_t (*SearchRows)(const char* query, uint32_t kindMask, GoToSearchRow* out,
 	                      uint32_t elementSize, uint32_t capacity, uint32_t* outCount);
 	// Tick or untick one location of a target: sourceKey is a GoToSource::sourceKey
@@ -454,6 +485,7 @@ static_assert(offsetof(GoToItemApi, UntrackPlace) == 168, "GoToItemApi v2 layout
 static_assert(offsetof(GoToItemApi, SearchRows) == 176, "GoToItemApi v3 layout");
 static_assert(offsetof(GoToItemApi, AddTargetPick) == 184, "GoToItemApi v3 layout");
 static_assert(offsetof(GoToItemApi, RemoveTargetPick) == 192, "GoToItemApi v3 layout");
+// The next version appends below RemoveTargetPick and must move this size.
 static_assert(sizeof(GoToItemApi) == 200, "GoToItemApi v3 layout");
 
 // Worked example: a Go button for one item. The tick does all the calling; the
