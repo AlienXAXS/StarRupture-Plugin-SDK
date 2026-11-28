@@ -16,7 +16,8 @@ Making one DLL run on every game build? Start with [MultiVersionGuide.md](MultiV
 | `include/item_icons.h` | `ItemIcons::Loader`: loads item icons the first time they are drawn, a few per tick (`icon_requests.h` is its request queue) |
 | `include/plugin_images.h` | `PluginImages::Image`: draws an image from the loader's image library, or reserves its space while it loads (interface 77, loader 1.24.0 or newer) |
 | `include/plugin_waypoint.h` | `PluginWaypoint::Waypoint`: a small window with an arrow and a distance that points the player at a target; `Math::` has the bearing and distance arithmetic alone |
-| `include/plugin_go_to_item.h` | `GoToItem::GetIfOn()`: calls the Go to Item plugin to track items and places, and tells you when to hide your Go button. Game thread only |
+| `include/plugin_go_to_item.h` | `GoToItem::GetIfOn()`: calls the Go to Item plugin to track items and places, and tells you when to hide your Go button. Version 3 adds the search list (`SearchRows`) and ticking single locations. Game thread only |
+| `include/plugin_go_to_item_rows.h` | Draws Go to Item's search rows, location lists and search field with the loader's ImGui, so your list looks like Go to Item's own (needs `plugin_go_to_item.h` for the data) |
 | `PluginGameBuild.props` | Defines `PLUGIN_GAME_BUILT_CL` from the build_cl.txt of the Game-SDK headers a plugin compiles against (a stale pin only warns); import it from a plugin's `Shared.props` |
 | `ExamplePlugin/` | Minimal starter plugin — copy, rename, and go |
 | `StarRupture SDK/` | Dumper-7 generated UE5 SDK headers (Client + Server + Generic) |
@@ -205,6 +206,35 @@ The tests for `Math::` are in `Tests/WaypointTests/` and build without the game.
 - Take the table again for each use, and keep no pointer it gives you past the tick.
 
 The header has the worked example, the version checks for newer calls (`GOTOITEM_HAS`) and the full rules.
+
+### Version 3: the search list
+
+Version 3 lets a plugin show Go to Item's own search list. It adds three calls: `SearchRows` (the rows for a query), `AddTargetPick` and `RemoveTargetPick` (tick and untick one location of a target). `ListTargetSources` now also lists the ticked locations that lie beyond the nearest 16, so its total can be more than `maxSourcesPerItem`: clamp your loop to your own buffer size.
+
+1. Check that the running Go to Item has them: `GOTOITEM_HAS(api, RemoveTargetPick)`. Use none of the version 3 calls when it is false.
+2. In your tick, call `SearchRows(query, kindMask, rows, sizeof(GoToSearchRow), capacity, &total)`. `kindMask` is an OR of `GOTO_KIND_BIT(kind)`. The first call after a pause returns `GOTO_NOT_READY`; ask again on the next tick. Keep the rows you get.
+3. In your window, draw them with `include/plugin_go_to_item_rows.h`: `DrawSearchField` for the text box, `DrawResultRow` for each row, `DrawLocations` for a target's locations. They only draw. A click comes back as an `Action`; store it and apply it in the next tick (`TrackTarget`, `AddTargetPick`, `RemoveTargetPick`, `SelectTargetSource`).
+
+Example (the tick part):
+
+```cpp
+if (const GoToItemApi* api = GoToItem::GetIfOn())
+{
+    if (GOTOITEM_HAS(api, RemoveTargetPick))
+    {
+        static GoToSearchRow rows[32];
+        uint32_t total = 0;
+        if (api->SearchRows(query, GOTO_KIND_BIT(GOTO_KIND_ITEM), rows,
+                            sizeof(GoToSearchRow), 32, &total) == GOTO_OK)
+        {
+            const uint32_t shown = total < 32 ? total : 32;   // total can be larger than 32
+            // keep rows[0 .. shown) for the window to draw
+        }
+    }
+}
+```
+
+The header comments give the exact rules: the row size check, what is written when Go to Item is off or not ready, and how ticked locations are ordered.
 
 ## Interface versioning
 

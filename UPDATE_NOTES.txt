@@ -8,4 +8,6 @@
 - New plugin_waypoint.h: a small window with a label, an arrow that turns with the camera and the distance to a target
 - New item_stack_limits.h: raise item stack sizes (never below an item's own, never items that do not stack) and put them back to vanilla
 - New plugin_go_to_item.h: call the Go to Item plugin from the engine tick to track items and places; GoToItem::GetIfOn() tells you when to hide your Go button
+- plugin_go_to_item.h version 3: SearchRows gives the rows of Go to Item's search list, AddTargetPick and RemoveTargetPick tick and untick one location of a target. Check GOTOITEM_HAS(api, RemoveTargetPick) before using them. ListTargetSources and ListTargets now count the ticked locations too, so a total can be more than maxSourcesPerItem: clamp to your own buffer
+- New plugin_go_to_item_rows.h: draws Go to Item's search rows, location lists and search field with the loader's ImGui, so a plugin's list looks like Go to Item's own
 - The release workflow takes the Plugin SDK headers from the same commit as the workflow itself, so the tag in a plugin's release.yml picks both; sdk_ref still overrides it
