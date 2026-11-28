@@ -59,6 +59,8 @@ namespace GoToItemRows
 	constexpr int kColumnWidthFixed = 1 << 4;
 	// ImGuiStyleVar_CellPadding is 17 in Dear ImGui 1.89 and later, which the loader ships.
 	constexpr int kStyleVarCellPadding = 17;
+	// ImGuiStyleVar_Alpha
+	constexpr int kStyleVarAlpha = 0;
 
 	// One result row. kind is GOTO_KIND_*; the strings may be empty or null.
 	struct Row
@@ -417,13 +419,22 @@ namespace GoToItemRows
 
 	namespace detail
 	{
-		// What is followed now: "Nearest: Base, 71 m", "Location: ...", "3 locations
-		// picked", or a note that none is known.
-		inline void LocationLabel(const Location* locations, int count, char* out, size_t size)
+		// What is followed now, in three parts: "Nearest: ", "Base" and ", 71 m"; or
+		// "Location: ..."; or one whole text ("3 locations picked", or a note that
+		// none is known) with the name and tail empty.
+		struct LocationText
 		{
+			char head[48];
+			char name[160];
+			char tail[32];
+		};
+
+		inline void LocationLabel(const Location* locations, int count, LocationText& out)
+		{
+			out.head[0] = out.name[0] = out.tail[0] = '\0';
 			if (count <= 0)
 			{
-				snprintf(out, size, "No location known yet");
+				snprintf(out.head, sizeof(out.head), "No location known yet");
 				return;
 			}
 			int picks = 0;
@@ -432,7 +443,7 @@ namespace GoToItemRows
 					++picks;
 			if (picks > 1)
 			{
-				snprintf(out, size, "%u %s picked", static_cast<unsigned>(picks), "locations");
+				snprintf(out.head, sizeof(out.head), "%u %s picked", static_cast<unsigned>(picks), "locations");
 				return;
 			}
 			const Location* shown = &locations[0];
@@ -442,8 +453,66 @@ namespace GoToItemRows
 			char distance[32];
 			FormatDistance(shown->distanceMeters, distance, sizeof(distance));
 			const char* name = Safe(shown->name);
-			snprintf(out, size, "%s: %s%s%s", picks ? "Location" : "Nearest",
-				name, name[0] ? ", " : "", distance);
+			snprintf(out.head, sizeof(out.head), "%s: ", picks ? "Location" : "Nearest");
+			snprintf(out.name, sizeof(out.name), "%s", name);
+			snprintf(out.tail, sizeof(out.tail), "%s%s", name[0] ? ", " : "", distance);
+		}
+
+		// Draws the location line cut to the width left on it. When it does not fit,
+		// the name is what gets the "...": the head and the distance stay.
+		inline void DrawLocationLine(IModLoaderImGui* imgui, const Location* locations, int count)
+		{
+			LocationText text;
+			LocationLabel(locations, count, text);
+			if (!text.name[0])
+			{
+				// One whole text, or a name-less line "Nearest: 71 m".
+				char whole[96];
+				snprintf(whole, sizeof(whole), "%s%s", text.head, text.tail);
+				TextFitted(imgui, whole, true);
+				return;
+			}
+
+			float availX = 0.0f, availY = 0.0f;
+			imgui->GetContentRegionAvail(&availX, &availY);
+			char full[320];
+			const auto measure = [&](const char* name) {
+				snprintf(full, sizeof(full), "%s%s%s", text.head, name, text.tail);
+				float w = 0.0f, h = 0.0f;
+				imgui->CalcTextSize(full, &w, &h, false, -1.0f);
+				return w;
+			};
+			char fitted[sizeof(text.name) + 4];
+			const char* name = FitText(text.name, availX, measure, fitted, sizeof(fitted));
+			if (!name[0])
+			{
+				// Not even the dots fit beside the distance: keep the head and the
+				// distance, which the cell clips if it is narrower still.
+				snprintf(full, sizeof(full), "%s%s", text.head, text.tail + 2);
+				TextFitted(imgui, full, true);
+				return;
+			}
+			snprintf(full, sizeof(full), "%s%s%s", text.head, name, text.tail);
+			imgui->TextDisabled(full);
+		}
+
+		// Takes the width of a button in the cell without showing it. The location
+		// line uses it to keep the width of the auto-fit "Locations" and "Only"
+		// columns the same whether the list is open or closed, so the name column
+		// does not change width: an empty tick slot (Dummy) does this for the tick
+		// column, but a button's width is the label plus the style's padding, which
+		// the interface does not give, so the button itself is submitted with the
+		// label of the real one. It is disabled, so it takes no input.
+		inline void ReserveButton(IModLoaderImGui* imgui, const char* label, bool smallButton)
+		{
+			imgui->BeginDisabled(true);
+			imgui->PushStyleVarFloat(kStyleVarAlpha, 0.0f);
+			if (smallButton)
+				imgui->SmallButton(label);
+			else
+				imgui->Button(label);
+			imgui->PopStyleVar(1);
+			imgui->EndDisabled();
 		}
 	}
 
@@ -475,17 +544,26 @@ namespace GoToItemRows
 		imgui->TableSetColumnIndex(columns.tick);
 		imgui->Dummy(imgui->GetFrameHeight(), imgui->GetFrameHeight());
 		imgui->TableSetColumnIndex(columns.name);
-		char label[160];
-		detail::LocationLabel(locations, count, label, sizeof(label));
 		imgui->AlignTextToFramePadding();
-		TextFitted(imgui, label, true);
+		detail::DrawLocationLine(imgui, locations, count);
 
 		const bool wasOpen = open;
 		if (count > 0)
 		{
 			imgui->TableSetColumnIndex(columns.distance);
+			if (wasOpen)
+			{
+				// "Close" is narrower than "Locations": hold the closed width under it.
+				float x = 0.0f, y = 0.0f;
+				imgui->GetCursorScreenPos(&x, &y);
+				detail::ReserveButton(imgui, "Locations##reserve", false);
+				imgui->SetCursorScreenPos(x, y);
+			}
 			if (imgui->Button(wasOpen ? "Close" : "Locations"))
 				open = !wasOpen;
+			// The rows below put "Only" buttons here while the list is open.
+			imgui->TableSetColumnIndex(columns.only);
+			detail::ReserveButton(imgui, "Only##reserve", true);
 		}
 
 		if (wasOpen)
