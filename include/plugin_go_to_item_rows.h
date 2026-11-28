@@ -127,7 +127,7 @@ namespace GoToItemRows
 
 		// A checkbox that is disabled while `blocked`, with `tip` as its tooltip. The
 		// group keeps the tooltip working over the disabled checkbox. Returns true
-	// when the box was clicked; `ticked` then holds the new state. When given,
+		// when the box was clicked; `ticked` then holds the new state. When given,
 		// `tipShown` is set to true if `tip` was shown as the tooltip this frame.
 		inline bool GuardedCheckbox(IModLoaderImGui* imgui, const char* id, bool& ticked, bool blocked, const char* tip,
 			bool* tipShown = nullptr)
@@ -552,8 +552,9 @@ namespace GoToItemRows
 	// Columns; a caller with another layout passes its own). `locations` is the
 	// target's locations as ListTargetSources gives them, with the ticked ones
 	// marked: the nearest first, then any ticked ones beyond them. A location
-	// with distanceMeters below 0 has no known position; its distance column shows
-	// a dim "-".
+	// with x = y = z = 0 and distanceMeters below 0 has no known position; its
+	// distance column shows a dim "-". A distance below 0 on its own means only
+	// the distance is unknown.
 	// `locations` may be null only when `count` is 0. `open` is the
 	// caller's, flipped by the button and kept between frames. idScope must differ
 	// per target. A click sets `out` to Select (Nearest, or Only on a location) or

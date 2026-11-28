@@ -181,7 +181,7 @@ struct GoToSource
 enum : uint32_t
 {
 	GOTO_SOURCE_NEAREST  = 1u << 0,   // currently the nearest source of its item
-	GOTO_SOURCE_SELECTED = 1u << 1,   // the item's picked source (see SelectSource)
+	GOTO_SOURCE_SELECTED = 1u << 1,   // every ticked location (see SelectSource, AddTargetPick)
 	GOTO_SOURCE_REMOTE   = 1u << 2,   // position came from the server (multiplayer client)
 };
 
@@ -327,8 +327,8 @@ struct GoToItemApi
 	// in all, which may exceed `max`. out may be null with max 0 to just count.
 	uint32_t (*ListTracked)(GoToTrackedItem* out, uint32_t elementSize, uint32_t max);
 
-	// Sources of an item, nearest first (so index 0 is the nearest while no
-	// pick is set). Same copy and return convention as ListTracked, so the return
+	// Sources of an item, nearest first, then any ticked extras (so index 0 is
+	// the nearest while no pick is set). Same copy and return convention as ListTracked, so the return
 	// value is the total and can exceed `max`: clamp to your own capacity. For a
 	// tracked item the total is that of ListTargetSources (the nearest
 	// maxSourcesPerItem plus any ticked locations beyond them, from version 3); for
@@ -440,7 +440,7 @@ struct GoToItemApi
 	//     non-null `out` and a non-zero capacity is GOTO_BAD_ARGUMENT and nothing is
 	//     written. A larger one (a caller built against a later header) is the
 	//     stride. At most min(elementSize, sizeof(GoToSearchRow) as GoToItem built it)
-	//     bytes are written per row; the rest of each slot is zeroed.
+	//     bytes are written per row; the rest of the slot is set to zero.
 	//   - GoToItem sets row.size to its own sizeof(GoToSearchRow) on every row it
 	//     writes; the caller does not fill it in.
 	//   - key, displayName and hint are always NUL-terminated (the text is cut when it
@@ -461,8 +461,9 @@ struct GoToItemApi
 	// *outCount is 0); GOTO_FEATURE_OFF (and 0) when the item list cannot be built on
 	// this game build; otherwise GOTO_OK. On GOTO_NOT_READY, GOTO_OFF and
 	// GOTO_FEATURE_OFF nothing is written to `out` and *outCount is 0. When more
-	// than one result applies the order is GOTO_OFF, then GOTO_BAD_ARGUMENT (a small
-	// elementSize), then GOTO_FEATURE_OFF, then GOTO_NOT_READY.
+	// than one result applies, a closed table gives GOTO_NOT_READY first (before
+	// GOTO_OFF). After that the order is GOTO_OFF, then GOTO_BAD_ARGUMENT (a small
+	// elementSize), then GOTO_FEATURE_OFF, then GOTO_NOT_READY (list not built yet).
 	int32_t (*SearchRows)(const char* query, uint32_t kindMask, GoToSearchRow* out,
 	                      uint32_t elementSize, uint32_t capacity, uint32_t* outCount);
 	// Tick or untick one location of a target: sourceKey is a GoToSource::sourceKey

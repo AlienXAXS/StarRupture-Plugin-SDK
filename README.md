@@ -209,7 +209,7 @@ The header has the worked example, the version checks for newer calls (`GOTOITEM
 
 ### Version 3: the search list
 
-Version 3 lets a plugin show Go to Item's own search list. It adds three calls: `SearchRows` (the rows for a query), `AddTargetPick` and `RemoveTargetPick` (tick and untick one location of a target). `ListTargetSources` now also lists the ticked locations that lie beyond the nearest 16, so its total can be more than `maxSourcesPerItem`: clamp your loop to your own buffer size.
+Version 3 lets a plugin show Go to Item's own search list. It adds three calls: `SearchRows` (the rows for a query), `AddTargetPick` and `RemoveTargetPick` (tick and untick one location of a target). `ListTargetSources` now also lists the ticked locations that lie beyond the nearest 16, and `ListSources` (version 1) and the `sourceCount` of `ListTracked` and `ListTargets` count them the same way. A total can then be more than `maxSourcesPerItem`: always clamp your loop to your own capacity. A version 1 caller with capacity 16 that loops over the returned total would read past its array.
 
 1. Check that the running Go to Item has them: `GOTOITEM_HAS(api, RemoveTargetPick)`. Use none of the version 3 calls when it is false.
 2. In your tick, call `SearchRows(query, kindMask, rows, sizeof(GoToSearchRow), capacity, &total)`. `kindMask` is an OR of `GOTO_KIND_BIT(kind)`. The first call after a pause returns `GOTO_NOT_READY`; ask again on the next tick. Keep the rows you get.
