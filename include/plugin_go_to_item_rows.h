@@ -72,6 +72,7 @@ namespace GoToItemRows
 		bool        tracked = false;         // ticked
 		bool        full = false;            // the tracked set is at its cap: an unticked box cannot be ticked
 		bool        showCheckbox = true;     // false: the tick column stays, empty (a list that cannot track)
+		bool        showDistance = true;     // false: the distance column stays, empty (no dim "-" for an unknown distance either)
 	};
 
 	// One location of a target.
@@ -123,8 +124,10 @@ namespace GoToItemRows
 
 		// A checkbox that is disabled while `blocked`, with `tip` as its tooltip. The
 		// group keeps the tooltip working over the disabled checkbox. Returns true
-		// when the box was clicked; `ticked` then holds the new state.
-		inline bool GuardedCheckbox(IModLoaderImGui* imgui, const char* id, bool& ticked, bool blocked, const char* tip)
+// when the box was clicked; `ticked` then holds the new state. When given,
+		// `tipShown` is set to true if `tip` was shown as the tooltip this frame.
+		inline bool GuardedCheckbox(IModLoaderImGui* imgui, const char* id, bool& ticked, bool blocked, const char* tip,
+			bool* tipShown = nullptr)
 		{
 			imgui->BeginGroup();
 			if (blocked)
@@ -134,7 +137,11 @@ namespace GoToItemRows
 				imgui->EndDisabled();
 			imgui->EndGroup();
 			if (blocked && tip && tip[0] && imgui->IsItemHovered())
+			{
 				imgui->SetTooltip(tip);
+				if (tipShown)
+					*tipShown = true;
+			}
 			return clicked;
 		}
 
@@ -313,15 +320,25 @@ namespace GoToItemRows
 	// The tick is blocked (with capTip as its tooltip) while row.full and the row is
 	// not ticked. A click on it sets `out` to Track or Untrack for the row. With
 	// row.showCheckbox false the tick column keeps its width and stays empty, so the
-	// names line up with a list that has ticks. A click on the row itself is the
-	// caller's own, from the Selectable.
+	// names line up with a list that has ticks. With row.showDistance false the
+	// distance column stays empty. A click on the row itself is the caller's own,
+	// from the Selectable.
+	//
+	// rowTip (borrowed, may be null) is shown while the row or its tick is hovered.
+	// While capTip is shown for a blocked tick, rowTip is not, so two tooltips never
+	// overlap.
 	inline void DrawResultRow(IModLoaderImGui* imgui, IPluginHooks* hooks, const char* idScope, const Row& row,
-		float rowHeight, const char* capTip, Action& out)
+		float rowHeight, const char* capTip, Action& out, const char* rowTip = nullptr)
 	{
 		// The list draws every row, so a row scrolled out of the region is skipped:
 		// its selectable is already in place and the content would only cost time.
 		if (!imgui->IsItemVisible())
 			return;
+
+		// The caller's Selectable is the last item here; later items replace it.
+		const bool rowHovered = imgui->IsItemHovered();
+		bool capTipShown = false;
+		bool tickHovered = false;
 
 		imgui->PushIDStr(detail::Safe(idScope));
 		// The row table sits on the list's selectable, so it takes no vertical cell
@@ -362,19 +379,26 @@ namespace GoToItemRows
 		{
 			bool ticked = row.tracked;
 			// At the cap an unticked row cannot be ticked.
-			if (detail::GuardedCheckbox(imgui, "##track", ticked, !row.tracked && row.full, capTip))
+			if (detail::GuardedCheckbox(imgui, "##track", ticked, !row.tracked && row.full, capTip, &capTipShown))
 				detail::Set(out, ticked ? Action::Op::Track : Action::Op::Untrack, row.kind, row.key, 0);
+			tickHovered = imgui->IsItemHovered();
 		}
 		else
 			imgui->Dummy(imgui->GetFrameHeight(), imgui->GetFrameHeight());
 
 		imgui->TableSetColumnIndex(2);
 		CentreInRow(imgui, rowHeight);
-		imgui->AlignTextToFramePadding();
-		detail::DrawDistance(imgui, row.nearestMeters);
+		if (row.showDistance)
+		{
+			imgui->AlignTextToFramePadding();
+			detail::DrawDistance(imgui, row.nearestMeters);
+		}
 		imgui->EndTable();
 		imgui->PopStyleVar(1);
 		imgui->PopID();
+
+		if (rowTip && rowTip[0] && !capTipShown && (rowHovered || tickHovered))
+			imgui->SetTooltip(rowTip);
 	}
 
 	// Starts a table for DrawLocations when the caller has none of its own: four
@@ -520,6 +544,7 @@ namespace GoToItemRows
 		bool edited = false;                // the text changed: typed, or cleared by the button
 		bool cleared = false;               // the clear button was pressed; buf is empty, focus is requested
 		bool deactivatedAfterEdit = false;  // Enter was pressed in the field (also true when a click took the focus away)
+		bool deactivated = false;           // the field lost the focus this frame, edited or not (Enter, a click elsewhere, Escape)
 	};
 
 	// A search field and a clear button on one row: the field takes the width the
@@ -531,7 +556,10 @@ namespace GoToItemRows
 	// field the keyboard focus this frame; the clear button sets it, so typing can
 	// go on. `id` is the field's label ("##" hides it); `hint` is the grey text
 	// shown while it is empty. Highlight or scroll state the caller keeps for the
-	// text belongs back at its start when `edited`.
+	// text belongs back at its start when `edited`. Hovering the clear button shows
+	// "Clear the search" (not while the button is dimmed). `deactivated` in the
+	// result is true on the frame the field loses the focus, edited or not, so a
+	// caller can still act on Enter after the field regains focus.
 	inline SearchFieldResult DrawSearchField(IModLoaderImGui* imgui, const char* idScope, const char* id,
 		char* buf, size_t bufSize, const char* hint, bool& focusRequest)
 	{
@@ -556,6 +584,7 @@ namespace GoToItemRows
 				result.edited = true;
 			// Read here, before the button becomes the last item.
 			result.deactivatedAfterEdit = imgui->IsItemDeactivatedAfterEdit();
+			result.deactivated = imgui->IsItemDeactivated();
 
 			imgui->TableSetColumnIndex(1);
 			const bool empty = buf[0] == '\0';
@@ -564,6 +593,8 @@ namespace GoToItemRows
 			const bool clear = imgui->Button("X##clear");
 			if (empty)
 				imgui->EndDisabled();
+			else if (imgui->IsItemHovered())
+				imgui->SetTooltip("Clear the search");
 			if (clear)
 			{
 				buf[0] = '\0';
