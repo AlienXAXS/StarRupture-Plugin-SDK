@@ -459,18 +459,46 @@ namespace GoToItemRows
 			snprintf(out.tail, sizeof(out.tail), "%s%s", name[0] ? ", " : "", distance);
 		}
 
+		// Draws "head distance" cut to the width left on the line: the head ("Nearest:")
+		// shortens first and the distance stays. A distance wider than the line is
+		// clipped by the cell.
+		inline void DrawHeadAndDistance(IModLoaderImGui* imgui, const char* head, const char* distance)
+		{
+			float availX = 0.0f, availY = 0.0f;
+			imgui->GetContentRegionAvail(&availX, &availY);
+			char full[160];
+			const auto width = [&](const char* text) {
+				float w = 0.0f, h = 0.0f;
+				imgui->CalcTextSize(text, &w, &h, false, -1.0f);
+				return w;
+			};
+			snprintf(full, sizeof(full), "%s%s", head, distance);
+			if (width(full) > availX)
+			{
+				char cut[sizeof(LocationText::head) + 4];
+				const char* shown = FitText(head, availX, [&](const char* h) {
+					char line[160];
+					snprintf(line, sizeof(line), "%s %s", h, distance);
+					return width(line);
+				}, cut, sizeof(cut));
+				snprintf(full, sizeof(full), shown[0] ? "%s %s" : "%s%s", shown, distance);
+			}
+			imgui->TextDisabled(full);
+		}
+
 		// Draws the location line cut to the width left on it. When it does not fit,
-		// the name is what gets the "...": the head and the distance stay.
+		// the name is cut first (with "..."), then the head, and the distance last.
 		inline void DrawLocationLine(IModLoaderImGui* imgui, const Location* locations, int count)
 		{
 			LocationText text;
 			LocationLabel(locations, count, text);
 			if (!text.name[0])
 			{
-				// One whole text, or a name-less line "Nearest: 71 m".
-				char whole[96];
-				snprintf(whole, sizeof(whole), "%s%s", text.head, text.tail);
-				TextFitted(imgui, whole, true);
+				// A name-less line "Nearest: 71 m", or a head alone.
+				if (text.tail[0])
+					DrawHeadAndDistance(imgui, text.head, text.tail);
+				else
+					TextFitted(imgui, text.head, true);
 				return;
 			}
 
@@ -487,10 +515,8 @@ namespace GoToItemRows
 			const char* name = FitText(text.name, availX, measure, fitted, sizeof(fitted));
 			if (!name[0])
 			{
-				// Not even the dots fit beside the distance: keep the head and the
-				// distance, which the cell clips if it is narrower still.
-				snprintf(full, sizeof(full), "%s%s", text.head, text.tail + 2);
-				TextFitted(imgui, full, true);
+				// Not even the dots fit beside the distance: the name goes.
+				DrawHeadAndDistance(imgui, text.head, text.tail + 2);
 				return;
 			}
 			snprintf(full, sizeof(full), "%s%s%s", text.head, name, text.tail);
@@ -637,9 +663,7 @@ namespace GoToItemRows
 	// A search field and a clear button on one row: the field takes the width the
 	// button leaves. The button is always there (dimmed while the field is empty),
 	// so the field never changes width while the player types. buf (bufSize bytes)
-	// is the text. The theme's cell padding is for data tables: here it would add to
-	// the window's own padding and set the button well off the field, so the
-	// horizontal padding (X only; the theme's vertical padding stays) is set to 4 for this row. `focusRequest` true gives the
+	// is the text. `focusRequest` true gives the
 	// field the keyboard focus this frame; the clear button sets it, so typing can
 	// go on. `id` is the field's label ("##" hides it); `hint` is the grey text
 	// shown while it is empty. Highlight or scroll state the caller keeps for the
@@ -654,7 +678,10 @@ namespace GoToItemRows
 		if (!buf || bufSize == 0)
 			return result;
 		imgui->PushIDStr(detail::Safe(idScope));
-		imgui->PushStyleVarX(kStyleVarCellPadding, 4.0f);
+		// The theme's cell padding is for data tables. The X of 4 is the gap between the
+		// field and the clear button. The Y of 0 is deliberate: the row is then as tall as
+		// a plain input, not a padded table row.
+		imgui->PushStyleVarVec2(kStyleVarCellPadding, 4.0f, 0.0f);
 		if (imgui->BeginTable("##search", 2, 0))
 		{
 			imgui->TableSetupColumn("##field", kColumnWidthStretch, 1.0f);
