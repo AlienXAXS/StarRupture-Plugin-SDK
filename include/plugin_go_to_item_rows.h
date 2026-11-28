@@ -470,6 +470,10 @@ namespace GoToItemRows
 
 		// The location line: what is followed now, and the list to change it.
 		imgui->TableNextRow(0, 0.0f);
+		// An empty tick slot, as DrawResultRow keeps, so an auto-fit tick column holds
+		// its width and this line stays put whether the list is open or closed.
+		imgui->TableSetColumnIndex(columns.tick);
+		imgui->Dummy(imgui->GetFrameHeight(), imgui->GetFrameHeight());
 		imgui->TableSetColumnIndex(columns.name);
 		char label[160];
 		detail::LocationLabel(locations, count, label, sizeof(label));
