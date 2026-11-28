@@ -379,7 +379,8 @@ struct GoToItemApi
 	// is how many exist in all (it may exceed capacity). out may be null with
 	// capacity 0 to just count.
 	int32_t (*ListTargets)(GoToTarget* out, uint32_t elementSize, uint32_t capacity, uint32_t* outCount);
-	// The locations of one target, nearest first, at most maxSourcesPerItem. Same
+	// The locations of one target, nearest first: the nearest maxSourcesPerItem, plus
+	// every ticked location even when it lies beyond them. Same
 	// convention (elementSize = the caller's sizeof(GoToSource)). Also for a target
 	// that is not tracked, where GoToItem can know it.
 	int32_t (*ListTargetSources)(uint32_t kind, const char* key, GoToSource* out, uint32_t elementSize, uint32_t capacity, uint32_t* outCount);
