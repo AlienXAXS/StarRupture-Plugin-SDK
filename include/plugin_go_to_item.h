@@ -80,6 +80,13 @@
 // the newest table; check every v2 member with GOTOITEM_HAS before using it: an
 // older GoToItem has a shorter table.
 //
+// Version 3 adds the search list: SearchRows gives the rows GoToItem's own window
+// lists for a query (name, hint, icon, nearest distance, ticked or not), and
+// AddTargetPick / RemoveTargetPick tick and untick one location of a target.
+// It is data only, for the game thread like everything else here. Check
+// GOTOITEM_HAS(api, RemoveTargetPick), the last version-3 member, before using
+// any of them. plugin_go_to_item_rows.h draws these rows.
+//
 // When to hide Go:
 //   - GetIfOn() is null: GoToItem is not installed, is not loaded (disabled,
 //     unloaded, between the two halves of a RELOAD) or is turned off. Ask again
@@ -95,12 +102,13 @@
 // GOTO_OFF is non-zero. Compare their value with 1. The other functions cannot
 // report that GoToItem is off, so never use them to detect it. ClearTracked does
 // nothing while off: it writes no config and keeps the tracked set. GetIfOn()
-// asks IsTrackedTarget. A version-1 GoToItem has no off state.
+// asks IsTrackedTarget. A version-1 GoToItem has no off state. The version-3
+// functions return GOTO_OFF too.
 
 #include <cstdint>
 #include <cstddef>
 
-#define GOTOITEM_API_VERSION 2
+#define GOTOITEM_API_VERSION 3
 
 // Exported by the implementing module as an undecorated C function:
 //   extern "C" __declspec(dllexport) const GoToItemApi* GoToItem_GetApi(uint32_t wantedVersion);
@@ -117,6 +125,7 @@
 #define GOTOITEM_MAX_SCREEN_PER_ITEM    3   // nearest sources drawn on screen per item
 #define GOTOITEM_KEY_CHARS             96   // UniqueItemName buffer, incl. NUL
 #define GOTOITEM_NAME_CHARS            64   // display names, incl. NUL
+#define GOTOITEM_HINT_CHARS           128   // GoToSearchRow::hint, incl. NUL (version 3)
 
 // Version 2: the kind of a target (GoToTarget::kind and the `kind` argument of
 // the v2 calls). The tracked limit above counts every kind together.
@@ -221,6 +230,33 @@ struct GoToTarget
 	uint32_t sourceCount;                       // locations known now
 };
 
+// Version 3. One row of GoToItem's search list (see SearchRows). 312 bytes.
+struct GoToSearchRow
+{
+	// sizeof(GoToSearchRow) as GoToItem built it, set by SearchRows on every row
+	// it writes. A reader uses only the fields that lie inside it.
+	uint32_t size;
+	uint32_t kind;                              // GOTO_KIND_*; never GOTO_KIND_PLACE
+	uint32_t flags;                             // GOTO_ROW_* bits
+	// iconId is a PluginImageId (hooks->Images), 0 = none. It stays valid for the
+	// whole game session, also after Go to item unloads or reloads. Keep the id,
+	// not the texture handle, and call Images->Get each frame you draw.
+	uint32_t iconId;
+	float    nearestMeters;                     // < 0 = no location known yet
+	uint32_t colorRgba;                         // 0xAARRGGBB while tracked, else 0
+	char     key[GOTOITEM_KEY_CHARS];           // the target key for `kind`; pass it back as it is
+	char     displayName[GOTOITEM_NAME_CHARS];
+	char     hint[GOTOITEM_HINT_CHARS];         // dim text after the name: the stations that make an item, or "Building", "Ore", ...
+};
+enum : uint32_t
+{
+	GOTO_ROW_TRACKED = 1u << 0,   // ticked
+	GOTO_ROW_FULL    = 1u << 1,   // the tracked set is at its cap: an unticked box (row or location) cannot be ticked
+};
+// The bit of one kind in a kindMask. Only for kinds below 32 (every GOTO_KIND_*
+// is); a shift by 32 or more is undefined.
+#define GOTO_KIND_BIT(kind) (1u << (kind))
+
 static_assert(sizeof(GoToSource) == 112, "GoToSource v1 layout");
 static_assert(offsetof(GoToSource, x) == 16, "GoToSource v1 layout");
 static_assert(offsetof(GoToSource, name) == 48, "GoToSource v1 layout");
@@ -232,6 +268,15 @@ static_assert(offsetof(GoToPlace, actorIndex) == 192, "GoToPlace v2 layout");
 static_assert(sizeof(GoToTarget) == 192, "GoToTarget v2 layout");
 static_assert(offsetof(GoToTarget, colorRgba) == 168, "GoToTarget v2 layout");
 static_assert(offsetof(GoToTarget, selectedSourceKey) == 176, "GoToTarget v2 layout");
+static_assert(sizeof(GoToSearchRow) == 312, "GoToSearchRow v3 layout");
+static_assert(offsetof(GoToSearchRow, kind) == 4, "GoToSearchRow v3 layout");
+static_assert(offsetof(GoToSearchRow, flags) == 8, "GoToSearchRow v3 layout");
+static_assert(offsetof(GoToSearchRow, iconId) == 12, "GoToSearchRow v3 layout");
+static_assert(offsetof(GoToSearchRow, nearestMeters) == 16, "GoToSearchRow v3 layout");
+static_assert(offsetof(GoToSearchRow, colorRgba) == 20, "GoToSearchRow v3 layout");
+static_assert(offsetof(GoToSearchRow, key) == 24, "GoToSearchRow v3 layout");
+static_assert(offsetof(GoToSearchRow, displayName) == 120, "GoToSearchRow v3 layout");
+static_assert(offsetof(GoToSearchRow, hint) == 184, "GoToSearchRow v3 layout");
 
 // ---------------------------------------------------------------------------
 // The API. Append-only: new function pointers go at the END; a caller checks
@@ -349,12 +394,66 @@ struct GoToItemApi
 	int32_t (*TrackPlace)(const GoToPlace* place, uint64_t* outKey);
 	int32_t (*UntrackPlace)(uint64_t placeKey);
 
+	// --- version 3: the search list ------------------------------------------------
+	// Check GOTOITEM_HAS(api, RemoveTargetPick) before using any of these. Game
+	// thread only, like everything here. Every call returns GOTO_OFF while GoToItem
+	// is turned off.
+
+	// The rows GoToItem's own window lists for `query`, in its order: a row matches
+	// when its name or its hint contains the query (any case). A null or empty query
+	// matches every row. One row per target; an item's tiers and stations are all in
+	// its `hint`.
+	//
+	// kindMask is an OR of GOTO_KIND_BIT(kind): a row is listed only when its kind's
+	// bit is set. A mask of 0 lists nothing. GOTO_KIND_PLACE rows never appear, with
+	// or without its bit: a place is a marker a caller made, not a search result.
+	//
+	// The copy follows ListTargets:
+	//   - *outCount is zeroed first, then set to the TOTAL number of matching rows.
+	//     It can exceed `capacity`: that is how a caller knows more rows exist than it
+	//     asked for. outCount may be null.
+	//   - At most `capacity` rows are written. Row i is written at
+	//     (char*)out + i * elementSize, so the stride is the caller's elementSize.
+	//   - elementSize is the caller's sizeof(GoToSearchRow). The smallest elementSize
+	//     accepted is the version-3 sizeof, 312 bytes: anything smaller with a
+	//     non-null `out` and a non-zero capacity is GOTO_BAD_ARGUMENT and nothing is
+	//     written. A larger one (a caller built against a later header) is the
+	//     stride. At most min(elementSize, sizeof(GoToSearchRow) as GoToItem built it)
+	//     bytes are written per row; the rest of each slot is zeroed.
+	//   - GoToItem sets row.size to its own sizeof(GoToSearchRow) on every row it
+	//     writes; the caller does not fill it in.
+	//   - key, displayName and hint are always NUL-terminated (the text is cut when it
+	//     does not fit its buffer); unused bytes after the NUL are zero.
+	//   - out == null or capacity == 0 writes nothing and still sets *outCount: a
+	//     count-only call.
+	//
+	// The list is built on the game tick about once a second while someone asks.
+	// Until the first build after a pause the result is GOTO_NOT_READY (and
+	// *outCount is 0); GOTO_FEATURE_OFF (and 0) when the item list cannot be built on
+	// this game build; otherwise GOTO_OK.
+	int32_t (*SearchRows)(const char* query, uint32_t kindMask, GoToSearchRow* out,
+	                      uint32_t elementSize, uint32_t capacity, uint32_t* outCount);
+	// Tick or untick one location of a target: sourceKey is a GoToSource::sourceKey
+	// from ListTargetSources. Several locations can be ticked at once; each is a
+	// tracker and counts toward maxTrackedItems. SelectTargetSource stays the "Only"
+	// (sourceKey) and "Nearest" (0) call. The target must be tracked
+	// (GOTO_NOT_TRACKED otherwise) and sourceKey must not be 0 (GOTO_BAD_ARGUMENT).
+	// AddTargetPick returns GOTO_TRACKED_LIMIT when one more tracker would pass the
+	// cap; unticking a location that is not ticked is GOTO_OK. The other results are
+	// those of SelectTargetSource.
+	int32_t (*AddTargetPick)(uint32_t kind, const char* key, uint64_t sourceKey);
+	int32_t (*RemoveTargetPick)(uint32_t kind, const char* key, uint64_t sourceKey);
+
 	// Appended in later versions go below this line.
 };
 
 static_assert(offsetof(GoToItemApi, ResultToString) == 104, "GoToItemApi v1 layout");
 static_assert(offsetof(GoToItemApi, TrackTarget) == 112, "GoToItemApi v2 layout");
 static_assert(offsetof(GoToItemApi, UntrackPlace) == 168, "GoToItemApi v2 layout");
+static_assert(offsetof(GoToItemApi, SearchRows) == 176, "GoToItemApi v3 layout");
+static_assert(offsetof(GoToItemApi, AddTargetPick) == 184, "GoToItemApi v3 layout");
+static_assert(offsetof(GoToItemApi, RemoveTargetPick) == 192, "GoToItemApi v3 layout");
+static_assert(sizeof(GoToItemApi) == 200, "GoToItemApi v3 layout");
 
 // Worked example: a Go button for one item. The tick does all the calling; the
 // UI callback only reads and writes atomics.
