@@ -740,7 +740,9 @@ static void TestSdkRuntime()
 
 	// One line for each missing name.
 	g_engineResult = nullptr;
-	Check(standIn(look(&object, "Gone")) && standIn(look(&object, "Gone")), "a miss gets the stand-in");
+	InSDKUtils::InertFunction[0xB0] = 0xFF;	// what the last wrapper wrote into it
+	Check(standIn(look(&object, "Gone")) && InSDKUtils::InertFunction[0xB0] == 0, "a miss gets the stand-in, cleared");
+	Check(standIn(look(&object, "Gone")), "and so does the next one");
 	Check(g_warns.size() == 1, "and is logged once for the name");
 	look(&object, "AlsoGone");
 	Check(g_warns.size() == 2, "another name gets its own line");
