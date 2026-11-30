@@ -839,7 +839,7 @@ the plugin migrated so it may run on a build it was not compiled for.
 
    bool PluginInit(IPluginSelf* self)
    {
-       PluginSdkRuntime::Init(self->hooks);   // first, before any early return
+       PluginSdkRuntime::Init(self->hooks, self);   // first, before any early return
        ...
    }
    ```
@@ -905,7 +905,11 @@ version object map (see the
 [worked example](#worked-example-read-a-member-and-run-on-a-later-game-build)).
 
 **A plugin that must stay on CL-127004.** Build it against the CL-127004 Game-SDK, the commit
-`659656c` of the Game-SDK repository:
+`659656c` of the Game-SDK repository. That commit has no runtime overrides
+([Blueprint calls and the world](#blueprint-calls-and-the-world-on-another-game-build)), and
+`apply-runtime-overrides.mjs` cannot add them: it stops and writes nothing. So for a `Client`
+build, also use a Plugin SDK version from before the overrides were required. With this one,
+including `plugin_map.h` stops the build.
 
 1. Check out the Game-SDK at `659656c`, then point your build at that checkout. Override the one
    property your `Shared.props` builds its include path from:
@@ -953,7 +957,7 @@ void OnPluginLoadHooks(IPluginSelf* self, IPluginHookScanner* scan)
 extern "C" __declspec(dllexport)
 bool PluginInit(IPluginSelf* self)
 {
-    PluginSdkRuntime::Init(self->hooks);   // first, before any early return
+    PluginSdkRuntime::Init(self->hooks, self);   // first, before any early return
     // ...
 }
 
@@ -986,7 +990,7 @@ SDK::UWorld* world = PluginSdkRuntime::GetWorld();     // instead of SDK::UWorld
 | `PluginMap::EnumValue(enumName, entry, value)` | A game enum entry's number, read by name from the running game's `UEnum`: `Found` (written to `value`), `EntryMissing` or `EnumMissing`. Game thread only; look it up once and keep it. |
 | `PluginMap::ResolveFields(scan, self, fields...)` | `ResolveField` for each, every one asked even after a failure, so the log lists them all. Sends `PLUGIN_GAME_BUILT_CL` as `builtCL`. True when all resolved. |
 | `PluginVersionMap::Attach(request)`, `PluginVersionMap::ResolveFields(...)` | `plugin_version_map.h`: the same with your generated rows for the key and its `kBuiltCL`. |
-| `PluginSdkRuntime::Init(self->hooks)`, `GetWorld()`, `Globals()` | Points your copy of the SDK's `GObjects` and `FName::AppendString` at the running build's, from `GetSdkGlobals`. `GetWorld()` replaces `SDK::UWorld::GetWorld()`: it gives the game viewport's world, not `GWorld` (see [GetWorld](#getworld-the-viewports-world)). Game thread only. |
+| `PluginSdkRuntime::Init(self->hooks, self)`, `GetWorld()`, `Globals()` | Points your copy of the SDK's `GObjects` and `FName::AppendString` at the running build's, from `GetSdkGlobals`. `Init` also hands the SDK the running build's Blueprint function lookup (client only) and world pointer (see [Blueprint calls and the world](#blueprint-calls-and-the-world-on-another-game-build)). `GetWorld()` replaces `SDK::UWorld::GetWorld()`: it gives the game viewport's world, not `GWorld` (see [GetWorld](#getworld-the-viewports-world)). Game thread only. |
 | `PluginLazyField<T>{ "Member" }` | A member the plugin can live without: a Blueprint (`_C`) member, which has no SDK offset, or a native member whose feature turns off when it is missing. `In(hooks->ObjectProperties, object)` looks it up by name on first use, checks its size against `sizeof(T)` and caches the offset per class; null when it is not there. Game thread only. |
 
 #### Struct sizes: live or checked
@@ -1231,6 +1235,51 @@ a `PLUGIN_FIELD_NATIVE` member resolves only from a row for the running build, a
 fails. `PluginVersionMap::ResolveFields` sends the generated header's `kBuiltCL` instead, so a native
 member's `builtOffset` still applies on that build.
 
+#### Blueprint calls and the world on another game build
+
+The Game-SDK finds the function behind a Blueprint call, and the world behind
+`SDK::UWorld::GetWorld()`, at fixed addresses of the build it was dumped from. Its runtime
+overrides let `PluginSdkRuntime::Init` replace both with the running build's. To pick this up,
+rebuild your plugin:
+
+1. Build with this SDK and the Game-SDK that comes with it (`StarRupture SDK`). If the build stops
+   with `This Game-SDK has no runtime overrides: run its tools/apply-runtime-overrides.mjs.`, you
+   are including `plugin_map.h` after a Game-SDK without them. Move to one that has them. For a
+   Game-SDK you dumped yourself, run that script from one that has them, with Node:
+   `node <path to apply-runtime-overrides.mjs> <your Game-SDK root>`. It edits the `Client` and
+   `Server` folders, is safe to run again, and writes nothing if the dumped code is not what it
+   expects.
+2. Compile the Game-SDK's `CoreUObject_functions.cpp` in your plugin project. A client build uses
+   `UClass::GetFunction` from it.
+3. Call `Init` first in `PluginInit` and pass your plugin's `self`. Without `self` the lookup
+   writes nothing to the log.
+
+```cpp
+extern "C" __declspec(dllexport) bool PluginInit(IPluginSelf* self)
+{
+    PluginSdkRuntime::Init(self->hooks, self);   // first, before any early return
+    return true;
+}
+```
+
+**Blueprint calls** here are the Client Game-SDK functions that find their function through
+`InSDKUtils::FindFunctionChecked`. After `Init`:
+
+| The ModLoader | What a Blueprint call does | Log |
+|---|---|---|
+| supplies the engine's function lookup for the running build | Uses it. A function it cannot find: the call does nothing. | A warning, once for each function name |
+| does not have this lookup (an older loader), or gives no usable SDK globals | Searches the object's own class and its parent classes. This does not find a function that only an interface declares: that call does nothing. | A note at `Init`, then a warning once for each function name not found |
+| has the lookup, but its version object map has no entry for the running build | Every Blueprint call does nothing. | One warning at `Init` |
+
+A call that does nothing returns default (zeroed or empty) values, so check what you get back.
+`Init` still returns false when the loader has no usable SDK globals. A dedicated server build is
+not affected: its Game-SDK has no such lookup, and `Init` installs none.
+
+**The world.** When `Init` returns true, `SDK::UWorld::GetWorld()` reads the `GWorld` the loader
+found. It returns null if the loader has no `GWorld` pointer. When `Init` returns false, it reads
+the Game-SDK's fixed address, which is right only on that Game-SDK's own build. Keep using
+`PluginSdkRuntime::GetWorld()` ([above](#getworld-the-viewports-world)).
+
 #### Features -- DeclareFeature
 
 A feature is a part of your plugin that can be off while the rest runs. Without one, every key you
@@ -1337,7 +1386,7 @@ static PluginInfo s_pluginInfo = {
    (a struct you copy by value). A `TArray` of a struct that you only step through takes an
    `SR_SIZE` row and `PluginMap::ElementAt` instead. The engine's and Dumper-7's
    own members (`UObject::Class`, `FName`, `TArray`'s data and count) stay compiled in.
-4. `PluginInit` calls `PluginSdkRuntime::Init(self->hooks)` as its first statement, before any
+4. `PluginInit` calls `PluginSdkRuntime::Init(self->hooks, self)` as its first statement, before any
    early return, and the plugin calls `PluginSdkRuntime::GetWorld()`, never
    `SDK::UWorld::GetWorld()`.
 5. `PluginMap::ResolveFields` (or `PluginVersionMap::ResolveFields`) asks for every field and size

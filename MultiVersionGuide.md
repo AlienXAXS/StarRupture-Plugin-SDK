@@ -9,7 +9,7 @@ Follow these steps and your plugin is one DLL that runs on every game build the 
 3. **Read members with `.In(object)`.** Never write `object->Member`: that reads the offset of the build you compiled on.
 4. **Ask for every game function by key.** Use `PluginMap::Function` or `FunctionAs`, in `OnPluginLoadHooks`.
 5. **Declare the plugin migrated.** Put `PLUGIN_GAME_BUILT_CL` and `PLUGIN_MAP_MIGRATED` in `PluginInfo`. Only a migrated plugin may run on a game build it was not compiled for.
-6. **Take the SDK globals first.** Call `PluginSdkRuntime::Init(self->hooks)` as the first statement of `PluginInit`, and use `PluginSdkRuntime::GetWorld()` instead of `SDK::UWorld::GetWorld()`.
+6. **Take the SDK globals first.** Call `PluginSdkRuntime::Init(self->hooks, self)` as the first statement of `PluginInit`, and use `PluginSdkRuntime::GetWorld()` instead of `SDK::UWorld::GetWorld()`.
 
 The last argument of `SR_FIELD` is the flags argument. `0` means no flag: the loader answers with the running build's offset from the version map, or from the game's reflection when the map has no row. Add a flag only when you must: `PLUGIN_FIELD_NATIVE` for a member the game's reflection does not describe, `PLUGIN_FIELD_CHECK` for a struct you copy by value.
 
@@ -56,7 +56,7 @@ void OnPluginLoadHooks(IPluginSelf* self, IPluginHookScanner* scan)
 
 extern "C" __declspec(dllexport) bool PluginInit(IPluginSelf* self)
 {
-    PluginSdkRuntime::Init(self->hooks);   // first, before any early return
+    PluginSdkRuntime::Init(self->hooks, self);   // first, before any early return
     return true;
 }
 
@@ -78,7 +78,7 @@ On a game build your plugin was not compiled for, `g_craftComponent` holds the o
 1. `PLUGIN_GAME_BUILT_CL` is not 0, and `PLUGIN_MAP_MIGRATED` is set.
 2. Every game function address comes from `PluginMap::Function`, `FunctionAs`, `Global` or `Site`.
 3. Every game member is read through `SR_FIELD`, `SR_BITFIELD` or `PluginLazyField`, and the rule 3 check passes.
-4. `PluginSdkRuntime::Init(self->hooks)` is the first statement of `PluginInit`, and nothing calls `SDK::UWorld::GetWorld()`.
+4. `PluginSdkRuntime::Init(self->hooks, self)` is the first statement of `PluginInit`, and nothing calls `SDK::UWorld::GetWorld()`.
 5. `PluginMap::ResolveFields` asks for every field and size row in `OnPluginLoadHooks`.
 
 ## Ask us for rows
@@ -93,6 +93,7 @@ Send us the `Class::Member` list and the function names your plugin uses, and we
 - [Your game build](PluginDevelopment.md#your-game-build-plugin_game_built_cl): what `PluginGameBuild.props` does.
 - [Struct sizes](PluginDevelopment.md#struct-sizes-live-or-checked): `SR_SIZE` and `SR_SIZE_CHECK`.
 - [GetWorld](PluginDevelopment.md#getworld-the-viewports-world): why `PluginSdkRuntime::GetWorld()` replaces `SDK::UWorld::GetWorld()`.
+- [Blueprint calls and the world](PluginDevelopment.md#blueprint-calls-and-the-world-on-another-game-build): what to rebuild, and what `Init` does for Blueprint calls and `SDK::UWorld::GetWorld()`.
 - [Features](PluginDevelopment.md#features----declarefeature): keep a plugin running when one value is missing. The migration checklist ends that section.
 - [Rule 3 check](PluginDevelopment.md#rule-3-check----no-direct-reads-of-game-members): finds direct reads of game members in your sources.
 - [Getting a value added to the shared map](PluginDevelopment.md#getting-a-value-added-to-the-shared-map): carrying your own rows meanwhile.
