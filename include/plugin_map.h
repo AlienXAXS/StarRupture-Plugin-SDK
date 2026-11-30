@@ -1104,9 +1104,12 @@ struct PluginLazyField
 
 // A Game-SDK without the runtime overrides keeps calling fixed addresses off
 // its own build. STATIC_CLASS_IMPL is a Game-SDK macro: code that includes this
-// header without the Game-SDK is left alone.
-#if defined(STATIC_CLASS_IMPL) && !defined(SDK_RUNTIME_OVERRIDES)
-#error "This Game-SDK has no runtime overrides: run its tools/apply-runtime-overrides.mjs."
+// header without the Game-SDK is left alone, and so is a server build. A
+// single-build plugin may keep such a Game-SDK on a client build by defining
+// PLUGIN_ALLOW_DUMPED_ADDRESSES.
+#if defined(STATIC_CLASS_IMPL) && !defined(SDK_RUNTIME_OVERRIDES) \
+    && !defined(MODLOADER_SERVER_BUILD) && !defined(PLUGIN_ALLOW_DUMPED_ADDRESSES)
+#error "This Game-SDK has no runtime overrides: run its tools/apply-runtime-overrides.mjs, or define PLUGIN_ALLOW_DUMPED_ADDRESSES in a single-build plugin."
 #endif
 
 // The Game-SDK globals the loader found on the running build, handed to this
@@ -1159,7 +1162,8 @@ namespace PluginSdkRuntime
                 state.reported.push_back(key);
             }
             const std::string function = name.ToString();
-            const std::string where = object && object->Class ? object->Class->Name.ToString() : std::string("a null object");
+            const std::string where = !object ? std::string("a null object")
+                : !object->Class ? std::string("an object with no class") : object->Class->Name.ToString();
             state.self->logger->Warn(state.self, "Blueprint call %s skipped: not found on %s (logged once for this name)",
                 function.c_str(), where.c_str());
         }
@@ -1194,6 +1198,9 @@ namespace PluginSdkRuntime
             State& state = Get();
             state.self = self;
             state.engine = supplied ? reinterpret_cast<EngineFind>(globals->findFunctionByName) : nullptr;
+            // A build the version object map doesn't cover gets the feature off.
+            // An older loader gets the class search even when OnSdkBuild() holds:
+            // that compares data globals only, not where the dumped function is.
             const bool off = supplied && !state.engine;
             SDK::InSDKUtils::FindFunctionOverride = off ? &Refuse : &Find;
             if (!self || !self->logger)
@@ -1224,9 +1231,22 @@ namespace PluginSdkRuntime
         return properties;
     }
 
+    // True when the SDK's Offsets:: can be used as compiled: no globals from
+    // the loader, or its GObjects and AppendString are where Offsets:: has
+    // them and its GWorld (when it found one) is the one Offsets::GWorld names.
+    inline bool OnSdkBuild()
+    {
+        const PluginSdkGlobals* globals = Globals();
+        const uintptr_t base = SDK::InSDKUtils::GetImageBase();
+        return !globals || (globals->gobjects == base + SDK::Offsets::GObjects
+            && globals->appendString == base + SDK::Offsets::AppendString
+            && (!globals->gworld || globals->gworld == base + SDK::Offsets::GWorld));
+    }
+
     // Takes the globals and points the SDK's GObjects and FName::AppendString
-    // at them, and its UWorld::GetWorld at their GWorld (to null when they have
-    // none). False when the loader has none to give; the SDK then keeps those
+    // at them, and its UWorld::GetWorld at their GWorld. When they have none,
+    // that call reads Offsets:: where OnSdkBuild() holds and gives null
+    // anywhere else. False when the loader has none to give; the SDK then keeps those
     // Offsets::, which hold only on the build it was generated for, and the
     // loader does not run this plugin on any other build. The globals' GWorld
     // is kept for GetWorld, which uses it wherever it is not Offsets::GWorld.
@@ -1254,25 +1274,14 @@ namespace PluginSdkRuntime
 #ifdef SDK_RUNTIME_OVERRIDES
             static void* const noWorld = nullptr;
             SDK::InSDKUtils::GWorldOverride = globals->gworld
-                ? reinterpret_cast<void* const*>(globals->gworld) : &noWorld;
+                ? reinterpret_cast<void* const*>(globals->gworld)
+                : OnSdkBuild() ? nullptr : &noWorld;
 #endif
         }
 #if defined(SDK_RUNTIME_OVERRIDES) && !defined(MODLOADER_SERVER_BUILD)
         BlueprintLookup::Install(usable ? globals : nullptr, self);
 #endif
         return usable;
-    }
-
-    // True when the SDK's Offsets:: can be used as compiled: no globals from
-    // the loader, or its GObjects and AppendString are where Offsets:: has
-    // them and its GWorld (when it found one) is the one Offsets::GWorld names.
-    inline bool OnSdkBuild()
-    {
-        const PluginSdkGlobals* globals = Globals();
-        const uintptr_t base = SDK::InSDKUtils::GetImageBase();
-        return !globals || (globals->gobjects == base + SDK::Offsets::GObjects
-            && globals->appendString == base + SDK::Offsets::AppendString
-            && (!globals->gworld || globals->gworld == base + SDK::Offsets::GWorld));
     }
 
     // The current world, in place of SDK::UWorld::GetWorld(): the world of the
