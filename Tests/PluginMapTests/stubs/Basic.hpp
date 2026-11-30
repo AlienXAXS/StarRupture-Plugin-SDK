@@ -6,6 +6,12 @@
 #include <string>
 #include <vector>
 
+// The runtime overrides a patched Game-SDK declares. opt_out_tests.cpp builds
+// without them.
+#ifndef STUB_WITHOUT_OVERRIDES
+#define SDK_RUNTIME_OVERRIDES 1
+#endif
+
 namespace SDK
 {
 	using int32 = int32_t;
@@ -15,14 +21,22 @@ namespace SDK
 
 	namespace Offsets
 	{
-		constexpr int32 GObjects = 0;
-		constexpr int32 AppendString = 0;
-		constexpr int32 GWorld = 0;
+		constexpr int32 GObjects = 0x100;
+		constexpr int32 AppendString = 0x200;
+		constexpr int32 GWorld = 0x300;
 	}
+
+	class UObject;
+	class UFunction;
 
 	namespace InSDKUtils
 	{
 		inline uintptr_t GetImageBase() { return 0; }
+#ifdef SDK_RUNTIME_OVERRIDES
+		inline UFunction* (*FindFunctionOverride)(const UObject* Obj, uint64 Name) = nullptr;
+		inline void* const* GWorldOverride = nullptr;
+		alignas(16) inline thread_local unsigned char InertFunction[0x100]{};
+#endif
 	}
 
 	enum class EClassCastFlags : uint64
@@ -107,6 +121,7 @@ namespace SDK
 	class UObject
 	{
 	public:
+		UClass*         Class = nullptr;
 		FName           Name;
 		EClassCastFlags CastFlags = EClassCastFlags::None;
 
@@ -126,6 +141,27 @@ namespace SDK
 			for (UObject* Object : GObjects.Objects)
 				if (Object && Object->HasTypeFlag(RequiredType) && Object->GetName() == Name)
 					return static_cast<UEType*>(Object);
+			return nullptr;
+		}
+	};
+
+	class UFunction : public UObject
+	{
+	};
+
+	// GetFunction searches the class, then its parents, as the SDK's does.
+	class UClass : public UObject
+	{
+	public:
+		UClass* SuperStruct = nullptr;
+		std::vector<UFunction*> Functions;
+
+		UFunction* GetFunction(const FName& FuncName) const
+		{
+			for (const UClass* Clss = this; Clss; Clss = Clss->SuperStruct)
+				for (UFunction* Function : Clss->Functions)
+					if (Function->Name.ComparisonIndex == FuncName.ComparisonIndex && Function->Name.Number == FuncName.Number)
+						return Function;
 			return nullptr;
 		}
 	};

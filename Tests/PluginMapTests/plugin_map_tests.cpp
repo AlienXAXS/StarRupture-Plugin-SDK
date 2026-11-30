@@ -6,6 +6,7 @@
 #include <plugin_interface.h>
 #include <plugin_map.h>
 
+#include <cstdarg>
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -648,6 +649,142 @@ static void TestStrideIsLive()
 	Check(layout.stride == 56, "which for a 0x28 value is 0x38, not a compiled 0x10 or 0x20");
 }
 
+// A loader's globals, its logger and its engine lookup, for PluginSdkRuntime::Init.
+static PluginSdkGlobals g_sdkGlobals{};
+static bool             g_noGlobals = false;
+static const PluginSdkGlobals* FakeGetSdkGlobals() { return g_noGlobals ? nullptr : &g_sdkGlobals; }
+static std::vector<std::string> g_infos, g_warns;
+static void Keep(std::vector<std::string>& lines, const char* format, va_list args)
+{
+	char text[512];
+	vsnprintf(text, sizeof(text), format, args);
+	lines.push_back(text);
+}
+static void FakeInfo(const IPluginSelf*, const char* format, ...) { va_list args; va_start(args, format); Keep(g_infos, format, args); va_end(args); }
+static void FakeWarn(const IPluginSelf*, const char* format, ...) { va_list args; va_start(args, format); Keep(g_warns, format, args); va_end(args); }
+static UFunction* g_engineResult = nullptr;
+static int        g_engineCalls = 0;
+static UFunction* __fastcall FakeEngineFind(UClass*, FName, int) { ++g_engineCalls; return g_engineResult; }
+
+static void TestSdkRuntime()
+{
+	printf("PluginSdkRuntime::Init\n");
+
+	UFunction own;
+	own.Name = FName("OwnEvent");
+	UClass parent, child;
+	parent.Functions = { &own };
+	child.SuperStruct = &parent;
+	child.Name = FName("BP_Thing_C");
+	UObject object, classless;
+	object.Class = &child;
+
+	static void* world = nullptr;
+	IPluginEngineEvents engineEvents{};
+	engineEvents.GetSdkGlobals = &FakeGetSdkGlobals;
+	IPluginHooks hooks{};
+	hooks.Engine = &engineEvents;
+	IPluginLogger logger{};
+	logger.Info = &FakeInfo;
+	logger.Warn = &FakeWarn;
+	IPluginSelf self{};
+	self.logger = &logger;
+
+	// Globals off the SDK's build: nothing is where SDK::Offsets has it.
+	const auto reset = [&](uint32_t structSize, uintptr_t find)
+	{
+		g_sdkGlobals = {};
+		g_sdkGlobals.structSize = structSize;
+		g_sdkGlobals.gobjects = 0x1000;
+		g_sdkGlobals.appendString = 0x2000;
+		g_sdkGlobals.gworld = reinterpret_cast<uintptr_t>(&world);
+		g_sdkGlobals.findFunctionByName = find;
+		g_noGlobals = false;
+		g_engineResult = nullptr;
+		g_engineCalls = 0;
+		g_infos.clear();
+		g_warns.clear();
+		PluginSdkRuntime::Globals() = nullptr;
+		PluginSdkRuntime::BlueprintLookup::Get().reported.clear();
+		InSDKUtils::GWorldOverride = nullptr;
+		InSDKUtils::FindFunctionOverride = nullptr;
+	};
+	const auto look = [](const UObject* at, const char* name)
+	{
+		const FName fname{ std::string(name) };
+		uint64 key = 0;
+		std::memcpy(&key, &fname, sizeof(key));
+		return InSDKUtils::FindFunctionOverride ? InSDKUtils::FindFunctionOverride(at, key) : nullptr;
+	};
+	const auto standIn = [](const UFunction* f) { return static_cast<const void*>(f) == InSDKUtils::InertFunction; };
+	const uintptr_t engineFind = reinterpret_cast<uintptr_t>(&FakeEngineFind);
+
+	// An older loader's 40-byte struct: the address past its end is not read.
+	reset(40, engineFind);
+	Check(PluginSdkRuntime::Init(&hooks, &self), "a 40-byte struct is usable");
+	Check(look(&object, "OwnEvent") == &own && g_engineCalls == 0, "and the class chain is searched, not the engine");
+	Check(g_infos.size() == 1 && g_warns.empty(), "with one note");
+
+	// 48 bytes with no address: the feature is off.
+	reset(48, 0);
+	Check(PluginSdkRuntime::Init(&hooks, &self), "48 bytes with no lookup is usable");
+	Check(g_warns.size() == 1 && g_infos.empty(), "one warning says Blueprint calls are off");
+	Check(standIn(look(&object, "OwnEvent")) && g_warns.size() == 1, "even a function the class has is refused, quietly");
+
+	// 48 bytes with it set.
+	reset(48, engineFind);
+	Check(PluginSdkRuntime::Init(&hooks, &self), "48 bytes with a lookup is usable");
+	g_engineResult = &own;
+	Check(look(&object, "InterfaceEvent") == &own && g_engineCalls == 1, "the engine's lookup answers");
+	Check(g_infos.empty() && g_warns.empty(), "with nothing to say");
+
+	// One line for each missing name.
+	g_engineResult = nullptr;
+	Check(standIn(look(&object, "Gone")) && standIn(look(&object, "Gone")), "a miss gets the stand-in");
+	Check(g_warns.size() == 1, "and is logged once for the name");
+	look(&object, "AlsoGone");
+	Check(g_warns.size() == 2, "another name gets its own line");
+	look(nullptr, "OnNull");
+	look(&classless, "OnNoClass");
+	Check(g_warns.size() == 4 && g_warns[2].find("a null object") != std::string::npos, "a null object is named as one");
+	Check(g_warns.size() == 4 && g_warns[3].find("an object with no class") != std::string::npos, "and a null class as that");
+
+	// No globals: the class search, and the SDK's world stays as compiled.
+	reset(48, engineFind);
+	g_noGlobals = true;
+	Check(!PluginSdkRuntime::Init(&hooks, &self), "no globals: Init says so");
+	Check(InSDKUtils::GWorldOverride == nullptr, "and leaves the world as compiled");
+	Check(look(&object, "OwnEvent") == &own && g_engineCalls == 0 && g_infos.size() == 1, "with the class search and its note");
+
+	// Without self: the same lookup, nothing logged.
+	reset(40, 0);
+	Check(PluginSdkRuntime::Init(&hooks), "Init works without self");
+	Check(look(&object, "OwnEvent") == &own && standIn(look(&object, "Gone")), "with the same lookup");
+	Check(g_infos.empty() && g_warns.empty(), "and no log lines");
+
+	// The loader's world pointer is used when it has one.
+	reset(48, engineFind);
+	PluginSdkRuntime::Init(&hooks, &self);
+	Check(InSDKUtils::GWorldOverride == reinterpret_cast<void* const*>(&world), "the loader's world pointer is handed over");
+
+	// No world pointer off the SDK's build: null, never the dumped address.
+	reset(48, engineFind);
+	g_sdkGlobals.gworld = 0;
+	PluginSdkRuntime::Init(&hooks, &self);
+	Check(InSDKUtils::GWorldOverride && *InSDKUtils::GWorldOverride == nullptr, "off the SDK's build, no world pointer reads null");
+
+	// No world pointer on the SDK's build: the dumped read stays.
+	reset(48, engineFind);
+	g_sdkGlobals.gobjects = SDK::Offsets::GObjects;
+	g_sdkGlobals.appendString = SDK::Offsets::AppendString;
+	g_sdkGlobals.gworld = 0;
+	InSDKUtils::GWorldOverride = reinterpret_cast<void* const*>(&world);
+	PluginSdkRuntime::Init(&hooks, &self);
+	Check(PluginSdkRuntime::OnSdkBuild() && InSDKUtils::GWorldOverride == nullptr, "on the SDK's build, no world pointer leaves the dumped read");
+
+	PluginSdkRuntime::Globals() = nullptr;
+}
+
 int main()
 {
 	printf("SR_SIZE\n");
@@ -773,6 +910,7 @@ int main()
 	TestMapWalk();
 	TestWalkFailsClosed();
 	TestStrideIsLive();
+	TestSdkRuntime();
 
 	printf("%d checks, %d failed\n", g_checks, g_failed);
 	return g_failed ? 1 : 0;
