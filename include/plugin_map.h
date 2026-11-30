@@ -25,14 +25,16 @@
 // In PluginInit, as its first statement, before any early return (off its
 // game build the loader refuses a plugin whose PluginInit did not take the
 // globals, a disabled one included):
-//   PluginSdkRuntime::Init(self->hooks);
+//   PluginSdkRuntime::Init(self->hooks, self);
 // and PluginSdkRuntime::GetWorld() in place of SDK::UWorld::GetWorld().
 
+#include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <initializer_list>
+#include <mutex>
 #include <new>
 #include <string>
 #include <type_traits>
@@ -1100,11 +1102,113 @@ struct PluginLazyField
     int32_t  m_offset     = -1;
 };
 
+// A Game-SDK without the runtime overrides keeps calling fixed addresses off
+// its own build. STATIC_CLASS_IMPL is a Game-SDK macro: code that includes this
+// header without the Game-SDK is left alone.
+#if defined(STATIC_CLASS_IMPL) && !defined(SDK_RUNTIME_OVERRIDES)
+#error "This Game-SDK has no runtime overrides: run its tools/apply-runtime-overrides.mjs."
+#endif
+
 // The Game-SDK globals the loader found on the running build, handed to this
 // plugin's own copy of the SDK. Each plugin compiles the SDK itself, so the
 // loader's InitManually does not reach it.
 namespace PluginSdkRuntime
 {
+#if defined(SDK_RUNTIME_OVERRIDES) && !defined(MODLOADER_SERVER_BUILD)
+    // What the SDK's wrappers call, in place of its fixed FindFunctionChecked,
+    // to get the UFunction of a Blueprint call. A function that cannot be had
+    // is answered with InSDKUtils::InertFunction, never null: the call then
+    // does nothing and returns default values. The server SDK has no such
+    // lookup. Init installs it; plugins call neither of these themselves.
+    namespace BlueprintLookup
+    {
+        // The engine's UClass::FindFunctionByName.
+        using EngineFind = SDK::UFunction*(__fastcall*)(SDK::UClass* cls, SDK::FName name, int includeSuper);
+
+        struct State
+        {
+            EngineFind            engine = nullptr;   // null: search the object's class
+            const IPluginSelf*    self = nullptr;     // for the log; may be null
+            std::mutex            reportedLock;
+            std::vector<uint64_t> reported;           // names already logged
+        };
+
+        inline State& Get()
+        {
+            static State state;
+            return state;
+        }
+
+        // The SDK's stand-in for this thread, cleared of what the last wrapper wrote.
+        inline SDK::UFunction* StandIn()
+        {
+            std::memset(SDK::InSDKUtils::InertFunction, 0, sizeof(SDK::InSDKUtils::InertFunction));
+            return reinterpret_cast<SDK::UFunction*>(SDK::InSDKUtils::InertFunction);
+        }
+
+        // One log line for each name that could not be had.
+        inline void ReportMiss(const SDK::UObject* object, const SDK::FName& name, uint64_t key)
+        {
+            State& state = Get();
+            if (!state.self || !state.self->logger)
+                return;
+            {
+                const std::lock_guard<std::mutex> lock(state.reportedLock);
+                if (std::find(state.reported.begin(), state.reported.end(), key) != state.reported.end())
+                    return;
+                state.reported.push_back(key);
+            }
+            const std::string function = name.ToString();
+            const std::string where = object && object->Class ? object->Class->Name.ToString() : std::string("a null object");
+            state.self->logger->Warn(state.self, "Blueprint call %s skipped: not found on %s (logged once for this name)",
+                function.c_str(), where.c_str());
+        }
+
+        inline SDK::UFunction* Find(const SDK::UObject* object, SDK::uint64 key)
+        {
+            static_assert(sizeof(SDK::FName) == sizeof(key), "FName is the 8-byte index and number");
+            SDK::FName name;
+            std::memcpy(&name, &key, sizeof(name));
+            if (object && object->Class)
+            {
+                const EngineFind engine = Get().engine;
+                SDK::UFunction* function = engine ? engine(object->Class, name, 1) : object->Class->GetFunction(name);
+                if (function)
+                    return function;
+            }
+            ReportMiss(object, name, key);
+            return StandIn();
+        }
+
+        // For a build the loader has no address for.
+        inline SDK::UFunction* Refuse(const SDK::UObject*, SDK::uint64)
+        {
+            return StandIn();
+        }
+
+        // `globals` is null when the loader gave none the SDK could use.
+        inline void Install(const PluginSdkGlobals* globals, const IPluginSelf* self)
+        {
+            const bool supplied = globals && globals->structSize
+                >= offsetof(PluginSdkGlobals, findFunctionByName) + sizeof(globals->findFunctionByName);
+            State& state = Get();
+            state.self = self;
+            state.engine = supplied ? reinterpret_cast<EngineFind>(globals->findFunctionByName) : nullptr;
+            const bool off = supplied && !state.engine;
+            SDK::InSDKUtils::FindFunctionOverride = off ? &Refuse : &Find;
+            if (!self || !self->logger)
+                return;
+            if (off)
+                self->logger->Warn(self, "Blueprint calls are off on this build: the ModLoader's version object map "
+                    "has no UClass::FindFunctionByName for it");
+            else if (!supplied)
+                self->logger->Info(self, "The ModLoader does not supply UClass::FindFunctionByName: "
+                    "Blueprint calls search the object's own class");
+        }
+    }
+#endif
+
+
     // Set by Init; null before, or when the loader had none to give.
     inline const PluginSdkGlobals*& Globals()
     {
@@ -1121,21 +1225,42 @@ namespace PluginSdkRuntime
     }
 
     // Takes the globals and points the SDK's GObjects and FName::AppendString
-    // at them. False when the loader has none to give; the SDK then keeps its
+    // at them, and its UWorld::GetWorld at their GWorld (to null when they have
+    // none). False when the loader has none to give; the SDK then keeps those
     // Offsets::, which hold only on the build it was generated for, and the
     // loader does not run this plugin on any other build. The globals' GWorld
     // is kept for GetWorld, which uses it wherever it is not Offsets::GWorld.
-    inline bool Init(IPluginHooks* hooks)
+    //
+    // On a client build it also takes over the SDK's Blueprint function lookup,
+    // whatever it returns (BlueprintLookup above): the engine's, from the
+    // globals; off, when they have a place for it but no address; otherwise a
+    // search of the object's own class, which does not find a function that
+    // only an interface declares. `self` is for the log lines saying which of
+    // these is in use and which calls were skipped; null logs nothing.
+    inline bool Init(IPluginHooks* hooks, [[maybe_unused]] const IPluginSelf* self = nullptr)
     {
         const PluginSdkGlobals* globals = hooks && hooks->Engine && hooks->Engine->GetSdkGlobals
             ? hooks->Engine->GetSdkGlobals() : nullptr;
-        if (!globals || globals->structSize < sizeof(PluginSdkGlobals) || !globals->gobjects || !globals->appendString)
-            return false;
-        SDK::UObject::GObjects.InitManually(reinterpret_cast<void*>(globals->gobjects));
-        SDK::FName::InitManually(reinterpret_cast<void*>(globals->appendString));
-        Globals() = globals;
-        ObjectProperties() = hooks->ObjectProperties;
-        return true;
+        // An older loader's struct ends at gworld.
+        const bool usable = globals
+            && globals->structSize >= offsetof(PluginSdkGlobals, gworld) + sizeof(globals->gworld)
+            && globals->gobjects && globals->appendString;
+        if (usable)
+        {
+            SDK::UObject::GObjects.InitManually(reinterpret_cast<void*>(globals->gobjects));
+            SDK::FName::InitManually(reinterpret_cast<void*>(globals->appendString));
+            Globals() = globals;
+            ObjectProperties() = hooks->ObjectProperties;
+#ifdef SDK_RUNTIME_OVERRIDES
+            static void* const noWorld = nullptr;
+            SDK::InSDKUtils::GWorldOverride = globals->gworld
+                ? reinterpret_cast<void* const*>(globals->gworld) : &noWorld;
+#endif
+        }
+#if defined(SDK_RUNTIME_OVERRIDES) && !defined(MODLOADER_SERVER_BUILD)
+        BlueprintLookup::Install(usable ? globals : nullptr, self);
+#endif
+        return usable;
     }
 
     // True when the SDK's Offsets:: can be used as compiled: no globals from
