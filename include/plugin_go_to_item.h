@@ -133,8 +133,8 @@
 #define GOTO_KIND_MAP    1u   // key = a map entry kind, e.g. "poi.Cave", "building.BaseCore", "foundable.Drone", "pin", "player"
 #define GOTO_KIND_ORE    2u   // key = "ore.<resource>"
 #define GOTO_KIND_PLACE  3u   // key = the decimal place key TrackPlace gave back
-// A place closes by itself when the player (the character, not the camera) comes
-// within this many metres of it.
+// Not used since Go to Item 0.1.0: a place no longer closes on arrival. It stays
+// until it is untracked. Kept so older plugins still compile.
 #define GOTO_PLACE_ARRIVE_METERS 10
 
 // ---------------------------------------------------------------------------
@@ -405,9 +405,11 @@ struct GoToItemApi
 	// Mark one place. Reads `place` up to place->size (GOTO_BAD_ARGUMENT when that
 	// is below the version-2 size). *outKey is the place's key: its decimal text is
 	// the key of a GOTO_KIND_PLACE target, and it is never reused (see "Threads
-	// and RELOAD"). It counts toward the tracked limit. The place closes by itself
-	// on arrival (GOTO_PLACE_ARRIVE_METERS), when its actor is gone, on
-	// UntrackPlace and when a save loads; it is never saved.
+	// and RELOAD"). It counts toward the tracked limit. The place stays until the
+	// player unticks it in the window, a plugin calls UntrackPlace, a save loads or
+	// the game shuts down; it does not close on arrival or when its actor is gone.
+	// When the actor stops resolving, the place stays at its last known position and
+	// follows the actor again if the same object returns. It is never saved.
 	int32_t (*TrackPlace)(const GoToPlace* place, uint64_t* outKey);
 	int32_t (*UntrackPlace)(uint64_t placeKey);
 
