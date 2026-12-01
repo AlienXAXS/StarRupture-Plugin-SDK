@@ -45,6 +45,17 @@ namespace
 		"UnregisterOnChanged is hidden below interface 85");
 	static_assert(PLUGIN_INTERFACE_VERSION == 85 && PLUGIN_INTERFACE_VERSION_MAX == 85,
 		"this SDK is interface 85");
+
+	// The values a plugin compiles in.
+	static_assert(PLUGIN_CONFIG_SET_CHECK_ONLY == 0x1u, "check-only flag");
+	static_assert(PLUGIN_CONFIG_ADMIN_NOT_READY    == -1, "not ready");
+	static_assert(PLUGIN_CONFIG_ADMIN_NO_PLUGIN    == -2, "no plugin");
+	static_assert(PLUGIN_CONFIG_ADMIN_NO_SETTING   == -3, "no setting");
+	static_assert(PLUGIN_CONFIG_ADMIN_BAD_VALUE    == -4, "bad value");
+	static_assert(PLUGIN_CONFIG_ADMIN_REFUSED      == -5, "refused");
+	static_assert(PLUGIN_CONFIG_ADMIN_WRITE_FAILED == -6, "write failed");
+	static_assert(PLUGIN_CONFIG_ADMIN_WRONG_THREAD == -7, "wrong thread");
+	static_assert(PLUGIN_CONFIG_ADMIN_BUSY         == -8, "busy");
 }
 
 #if PLUGIN_OPTIONAL_INTERFACE > PLUGIN_NEEDS_INTERFACE
