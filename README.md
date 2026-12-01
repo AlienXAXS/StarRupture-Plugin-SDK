@@ -325,7 +325,7 @@ Rules for the three `ConfigAdmin` calls:
 - A value that is not allowed is refused with `PLUGIN_CONFIG_ADMIN_BAD_VALUE`, never clamped or adjusted: one outside the setting's type, range or choices, one with a control character, one that starts or ends with a space or is wrapped in quotes, and one the plugin's ini cannot hold.
 - A String value can be at most 767 bytes.
 - A number is never stored with a different value from the one you gave. A yes/no setting accepts `true`, `false`, `yes`, `no`, `1` or `0` and is stored as `1` or `0`. A choice is matched without regard to case and stored as the schema writes it.
-- `SetSetting` returns 0 when it changed the value and 1 when it already was that value (numbers are compared by value, anything else as text). A check-only call answers the same way, but cannot tell you that writing the file will fail.
+- `SetSetting` returns 0 when it changed the value and 1 when it already was that value (an integer or float is compared as the number the owner's `ReadInt` or `ReadFloat` gives, and stored text that is no number never matches; anything else is compared as text). A check-only call answers the same way, but cannot tell you that writing the file will fail.
 - `SetSetting` cannot be called from inside a change notice, not even check-only: on the game thread it returns `PLUGIN_CONFIG_ADMIN_BUSY`. Note what you need and do it in a later tick.
 - The list is tab-separated text, and a backslash, tab, CR or LF inside a field is written as `\\`, `\t`, `\r` or `\n`. Split on real line feeds and tabs first, then unescape each field. The comment above `IPluginConfigAdmin` in `plugin_interface.h` describes every field and return code.
 

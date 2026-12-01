@@ -482,9 +482,18 @@ self->config->WriteString(self, "Section", "Key", "value");
 
 // Repair a config file (adds missing keys with defaults, preserves existing values)
 self->config->ValidateConfig(self, &SCHEMA);
+
+// v85: be told when one of your own settings is changed through the ModLoader
+// typedef void (*PluginConfigChangedCallback)(const char* section, const char* key, const char* newValue);
+self->config->RegisterOnChanged  (self, &OnMySettingChanged);
+self->config->UnregisterOnChanged(self, &OnMySettingChanged);
 ```
 
 Config files are stored in `Plugins/config/<PluginName>.ini`.
+
+`RegisterOnChanged` and `UnregisterOnChanged` need interface 85 or later and are on every build. They cover your own plugin's settings only, and your own `Write*` calls tell nobody. Pass the `IPluginSelf` received in `PluginInit`. Both are safe to call from any thread. The callback's text pointers are valid only during the call, and a change made on the ModLoader's Config tab arrives on the render thread.
+
+The two members shown above are there when `PLUGIN_NEEDS_INTERFACE` is 85 or higher, and an older ModLoader then refuses the plugin. To keep loading on older ModLoaders, set `PLUGIN_OPTIONAL_INTERFACE=85`, add `PLUGIN_EXPORT_HOST_INFO()` to one `.cpp` file and call them through `PluginOptConfigOnChanged(self->config)` and `PluginOptConfigOffChanged(self->config)`. Both return `nullptr` on a ModLoader older than interface 85: turn the feature off, or say that it needs a ModLoader with interface 85 or later. The README's [Plugin settings](README.md#plugin-settings-interface-85) section has a worked example.
 
 ---
 
