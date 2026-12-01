@@ -24,7 +24,8 @@
 //   before OnPluginLoadHooks and PluginInit. Ask for a newer member through its PluginOpt accessor
 //   (PluginOptRegistry, PluginOptImages, PluginOptHostRules, PluginOptDL_AddTexturedTriangles,
 //   PluginOptServerAddress, PluginOptHostRulesState, PluginOptHostDenied, PluginOptSendToServerPlugin,
-//   PluginOptSendToClientPlugin): it returns nullptr
+//   PluginOptSendToClientPlugin, PluginOptConfigOnChanged, PluginOptConfigOffChanged, PluginOptConfigAdmin):
+//   it returns nullptr
 //   unless the loader reported a level that has the member. Loaders
 //   below 80 never report, so on them every accessor above the plugin's need returns nullptr, even for a member
 //   that loader has. The plugin never reads past a loader's table.
@@ -1029,9 +1030,21 @@
 //      covers it. No vtable or slot moves, and no earlier member moves.
 // --- v84 ---
 //
+// v85 (2026-11-30): Appends IPluginConfig::RegisterOnChanged and
+//      UnregisterOnChanged after ValidateConfig, on every build: a plugin is told
+//      when one of its own settings is changed through the loader. It is the same
+//      list as IPluginUIEvents::RegisterOnConfigChanged, which only a client
+//      build has. Optional use needs no higher declared need: ask through
+//      PluginOptConfigOnChanged and PluginOptConfigOffChanged. No earlier
+//      member moves.
+//      Also appends IPluginHooks::ConfigAdmin after Registry, on every build:
+//      IPluginConfigAdmin lists, reads and changes the settings running plugins
+//      declare. Optional use asks through PluginOptConfigAdmin.
+// --- v85 ---
+//
 #define PLUGIN_INTERFACE_VERSION_MIN 70
-#define PLUGIN_INTERFACE_VERSION_MAX 84
-#define PLUGIN_INTERFACE_VERSION 84
+#define PLUGIN_INTERFACE_VERSION_MAX 85
+#define PLUGIN_INTERFACE_VERSION 85
 
 // The lowest level every loader since v1.23.0 accepts (their MAX is 75 or higher). A plugin that
 // does not set PLUGIN_NEEDS_INTERFACE gets this one.
@@ -1189,6 +1202,11 @@ struct IPluginLogger
 	void (*Error)(const IPluginSelf* self, const char* format, ...);
 };
 
+// Told that one of the plugin's own settings changed. The text pointers are
+// valid only during the call. A change made on the loader's Config tab arrives
+// on the render thread.
+typedef void (*PluginConfigChangedCallback)(const char* section, const char* key, const char* newValue);
+
 struct IPluginConfig
 {
 	bool  (*ReadString)(const IPluginSelf* self, const char* section, const char* key, char* outValue, int maxLen, const char* defaultValue);
@@ -1201,6 +1219,13 @@ struct IPluginConfig
 	bool  (*WriteBool)(const IPluginSelf* self, const char* section, const char* key, bool value);
 	bool  (*InitializeFromSchema)(const IPluginSelf* self, const ConfigSchema* schema);
 	void  (*ValidateConfig)(const IPluginSelf* self, const ConfigSchema* schema);
+#if PLUGIN_NEEDS_INTERFACE >= 85
+	// v85, every build. Told when one of this plugin's own settings is changed
+	// through the loader; the plugin's own Write* calls tell nobody. Pass the
+	// IPluginSelf received in PluginInit. Safe to call from any thread.
+	void  (*RegisterOnChanged)(const IPluginSelf* self, PluginConfigChangedCallback callback);    // v85
+	void  (*UnregisterOnChanged)(const IPluginSelf* self, PluginConfigChangedCallback callback);  // v85
+#endif
 };
 
 struct PluginXRef { uintptr_t address; bool isRelative; };
@@ -2862,8 +2887,6 @@ struct PluginWidgetDesc
 	PluginImGuiRenderCallback renderFn;
 	const PluginWindowHints*  windowHints;  // optional, may be nullptr
 };
-
-typedef void (*PluginConfigChangedCallback)(const char* section, const char* key, const char* newValue);
 
 // v43: Fired when a panel window is closed -- either via the ImGui titlebar
 // X button or via a plugin calling SetPanelClose (e.g. driving its own
@@ -4566,6 +4589,72 @@ static_assert(offsetof(IPluginRegistry, GetDeclaredFeatures) == 1 * sizeof(void*
 static_assert(offsetof(IPluginRegistry, GetFeatureCatalog)   == 2 * sizeof(void*), "v80 layout");
 static_assert(sizeof(IPluginRegistry)                        == 3 * sizeof(void*), "v80 layout");
 
+// IPluginConfigAdmin lists, reads and changes the settings that running plugins
+// declare in their config schema, and nothing else: no undeclared key and no
+// file named by the caller. Call all three on the game thread, from Tick, never
+// from a render callback.
+//
+// ListSettings and GetSetting use GetDeclaredFeatures' text convention: they
+// return the full length without the terminating NUL, write the text
+// NUL-terminated and cut to size, and with a null buf and a size of 0 only
+// measure. A negative return is one of the codes below.
+//
+// ListSettings rows are UTF-8, fields separated by a tab, rows by a line feed.
+// A setting row is one line, wrapped here:
+//
+//     format<TAB>1
+//     kind<TAB>config-settings
+//     plugin<TAB><name><TAB><version>                         one per running plugin
+//     setting<TAB><plugin><TAB><section><TAB><key><TAB><type><TAB><flags><TAB>
+//         <min><TAB><max><TAB><default><TAB><value><TAB><choices><TAB><description>
+//
+// <type> is string, integer, float, boolean, keybind or choice. <flags> is "-"
+// or a comma list of secret, restart (a change takes effect after a restart),
+// readonly (it cannot be set here) and hasvalue (a secret that is not empty). A
+// secret's <value> is empty. <min> and <max> are "-" when there is no range.
+// <choices> are joined with '|', "-" for any other type. <description> is the
+// text before the first '|', without its leading [secret] and [restart] tags. In
+// every text field a backslash, tab, CR and LF are written \\, \t, \r and \n:
+// split on real tabs and line feeds first, then unescape each field. Plugins are
+// sorted by name without regard to case, settings kept in schema order, and
+// Hidden entries are left out.
+//
+// A setting is secret if it is tagged [secret], if its key contains
+// "password", "apikey", "secret" or "token", or if it is a String whose key
+// ends in "key", all without regard to case.
+//
+// GetSetting gives one value, unescaped, as the owner's ReadString would.
+//
+// SetSetting returns 0 when it changed the value, 1 when it already was that
+// value (numbers compared by value, anything else as text), or a code below.
+// The owner hears of a change through its change callbacks. A value is refused
+// rather than adjusted: one outside its type or range, one with a control
+// character, a String of 768 bytes or more, one with a space at either end or
+// inside a pair of surrounding quotes, and one the plugin's ini cannot hold.
+// With PLUGIN_CONFIG_SET_CHECK_ONLY it answers as a real set would, writes
+// nothing and tells nobody (a failing write only shows on a real set). caller
+// is the calling plugin's own self.
+#define PLUGIN_CONFIG_SET_CHECK_ONLY 0x1u
+
+#define PLUGIN_CONFIG_ADMIN_NOT_READY    (-1)  // before the plugins have started
+#define PLUGIN_CONFIG_ADMIN_NO_PLUGIN    (-2)  // no running plugin of that name with a schema
+#define PLUGIN_CONFIG_ADMIN_NO_SETTING   (-3)  // not in its schema
+#define PLUGIN_CONFIG_ADMIN_BAD_VALUE    (-4)
+#define PLUGIN_CONFIG_ADMIN_REFUSED      (-5)  // Get of a secret; Set of a keybind or hidden entry; unknown flags
+#define PLUGIN_CONFIG_ADMIN_WRITE_FAILED (-6)
+#define PLUGIN_CONFIG_ADMIN_WRONG_THREAD (-7)
+#define PLUGIN_CONFIG_ADMIN_BUSY         (-8)  // SetSetting from inside a change callback
+
+struct IPluginConfigAdmin
+{
+	int (*ListSettings)(char* buf, size_t size);
+	int (*GetSetting)(const char* plugin, const char* section, const char* key, char* out, size_t size);
+	int (*SetSetting)(const IPluginSelf* caller, const char* plugin, const char* section,
+	                  const char* key, const char* value, unsigned flags);
+};
+
+static_assert(sizeof(IPluginConfigAdmin) == 3 * sizeof(void*), "layout");
+
 struct IPluginHooks
 {
 	IPluginSpawnerHooks*   Spawner;        // v14
@@ -4592,7 +4681,8 @@ struct IPluginHooks
 	IPluginConsole*        Console;         // v63 -- appended at end, do not relocate
 	IPluginGameMenu*       GameMenu;        // v64 -- client only, null on server/generic; appended at end, do not relocate
 	IPluginPak*            Pak;             // v67 -- all builds; appended at end, do not relocate
-	// Raise PLUGIN_NEEDS_INTERFACE to 77 to use Images, 79 for HostRules, 80 for Registry.
+	// Raise PLUGIN_NEEDS_INTERFACE to 77 to use Images, 79 for HostRules, 80 for Registry,
+	// 85 for ConfigAdmin.
 #if PLUGIN_NEEDS_INTERFACE >= 77
 	IPluginImages*         Images;          // v77 -- client only, null on server/generic; appended at end, do not relocate
 #endif
@@ -4601,6 +4691,9 @@ struct IPluginHooks
 #endif
 #if PLUGIN_NEEDS_INTERFACE >= 80
 	IPluginRegistry*       Registry;        // v80 -- every build; absent below v80; appended at end, do not relocate
+#endif
+#if PLUGIN_NEEDS_INTERFACE >= 85
+	IPluginConfigAdmin*    ConfigAdmin;     // v85 -- every build; absent below v85; appended at end, do not relocate
 #endif
 };
 
@@ -4613,6 +4706,9 @@ static_assert(offsetof(IPluginHooks, HostRules) == 200, "v79 starts where v77 en
 #endif
 #if PLUGIN_NEEDS_INTERFACE >= 80
 static_assert(offsetof(IPluginHooks, Registry)  == 208, "v80 starts where v79 ended");
+#endif
+#if PLUGIN_NEEDS_INTERFACE >= 85
+static_assert(offsetof(IPluginHooks, ConfigAdmin) == 216, "v85 starts where v80 ended");
 #endif
 
 // ---------------------------------------------------------------------------
@@ -4661,6 +4757,19 @@ static_assert(offsetof(IPluginNetworkChannel, IsDeniedByHost) == PLUGIN_OPT_OFFS
 #if PLUGIN_NEEDS_INTERFACE >= 83
 static_assert(offsetof(IPluginNetworkChannel, SendPacketToServerPlugin) == PLUGIN_OPT_OFFSET_SEND_TO_SERVER_PLUGIN, "optional offset: SendPacketToServerPlugin");
 static_assert(offsetof(IPluginNetworkChannel, SendPacketToClientPlugin) == PLUGIN_OPT_OFFSET_SEND_TO_CLIENT_PLUGIN, "optional offset: SendPacketToClientPlugin");
+#endif
+
+constexpr size_t PLUGIN_OPT_OFFSET_CONFIG_ON_CHANGED      = 80;     // IPluginConfig::RegisterOnChanged, v85
+constexpr size_t PLUGIN_OPT_OFFSET_CONFIG_OFF_CHANGED     = 88;     // IPluginConfig::UnregisterOnChanged, v85
+constexpr size_t PLUGIN_OPT_OFFSET_CONFIG_ADMIN           = 216;    // IPluginHooks::ConfigAdmin, v85
+static_assert(offsetof(IPluginConfig, ValidateConfig) == 72, "v70 layout");
+#if PLUGIN_NEEDS_INTERFACE >= 85
+static_assert(offsetof(IPluginConfig, RegisterOnChanged) == PLUGIN_OPT_OFFSET_CONFIG_ON_CHANGED, "optional offset: RegisterOnChanged");
+static_assert(offsetof(IPluginConfig, UnregisterOnChanged) == PLUGIN_OPT_OFFSET_CONFIG_OFF_CHANGED, "optional offset: UnregisterOnChanged");
+static_assert(offsetof(IPluginHooks, ConfigAdmin) == PLUGIN_OPT_OFFSET_CONFIG_ADMIN, "optional offset: ConfigAdmin");
+static_assert(sizeof(IPluginConfig) == 12 * sizeof(void*), "v85 layout");
+#else
+static_assert(sizeof(IPluginConfig) == 10 * sizeof(void*), "v70 layout");
 #endif
 
 // The slot of a table at a byte offset, read only after PluginHostHas said the table has it.
@@ -4749,6 +4858,27 @@ inline PluginSendToServerPluginFunc PluginOptSendToServerPlugin(const IPluginNet
 inline PluginSendToClientPluginFunc PluginOptSendToClientPlugin(const IPluginNetworkChannel* network)
 {
 	return (network && PluginHostHas(83)) ? PluginOptSlot<PluginSendToClientPluginFunc>(network, PLUGIN_OPT_OFFSET_SEND_TO_CLIENT_PLUGIN) : nullptr;
+}
+#endif
+
+#if PLUGIN_OPTIONAL_INTERFACE >= 85
+typedef void (*PluginConfigOnChangedFunc)(const IPluginSelf* self, PluginConfigChangedCallback callback);
+
+// IPluginConfig::RegisterOnChanged and UnregisterOnChanged. Null on an older loader.
+inline PluginConfigOnChangedFunc PluginOptConfigOnChanged(const IPluginConfig* config)
+{
+	return (config && PluginHostHas(85)) ? PluginOptSlot<PluginConfigOnChangedFunc>(config, PLUGIN_OPT_OFFSET_CONFIG_ON_CHANGED) : nullptr;
+}
+
+inline PluginConfigOnChangedFunc PluginOptConfigOffChanged(const IPluginConfig* config)
+{
+	return (config && PluginHostHas(85)) ? PluginOptSlot<PluginConfigOnChangedFunc>(config, PLUGIN_OPT_OFFSET_CONFIG_OFF_CHANGED) : nullptr;
+}
+
+// IPluginHooks::ConfigAdmin. Null on an older loader.
+inline IPluginConfigAdmin* PluginOptConfigAdmin(const IPluginHooks* hooks)
+{
+	return (hooks && PluginHostHas(85)) ? PluginOptSlot<IPluginConfigAdmin*>(hooks, PLUGIN_OPT_OFFSET_CONFIG_ADMIN) : nullptr;
 }
 #endif
 
