@@ -236,6 +236,105 @@ if (const GoToItemApi* api = GoToItem::GetIfOn())
 
 The header comments give the exact rules: the row size check, what is written when Go to Item is off or not ready, and how ticked locations are ordered.
 
+## Plugin settings (interface 85)
+
+`IPluginHooks::ConfigAdmin` lets a plugin list, read and change the settings that running plugins declare in their config schema. `IPluginConfig::RegisterOnChanged` and `UnregisterOnChanged` tell a plugin when one of its **own** settings is changed through the ModLoader, by `SetSetting` or on the Config tab. Both work on client and server builds.
+
+To use them and still load on older ModLoaders, set `PLUGIN_OPTIONAL_INTERFACE=85`, add `PLUGIN_EXPORT_HOST_INFO()` to one `.cpp` file and use the accessors (see [A newer member only when the loader has it](#a-newer-member-only-when-the-loader-has-it)). On a ModLoader older than interface 85, `PluginOptConfigAdmin`, `PluginOptConfigOnChanged` and `PluginOptConfigOffChanged` return `nullptr`: turn the feature off, or say that it needs a ModLoader with interface 85 or later. (A plugin that cannot work without them can set `PLUGIN_NEEDS_INTERFACE=85` and use the members directly.)
+
+1. In `PluginInit`, register for changes to your own settings.
+2. In your engine tick, list the settings. The first call measures, the second fills your buffer.
+3. Read a value.
+4. Check a new value with `PLUGIN_CONFIG_SET_CHECK_ONLY`, which writes nothing.
+5. Set it.
+6. In `PluginShutdown`, unregister.
+
+Here a plugin works with the brightness setting of a made-up plugin, LampPost:
+
+```cpp
+#include <plugin_interface.h>
+#include <atomic>
+#include <cstring>
+#include <string>
+
+PLUGIN_EXPORT_HOST_INFO()
+
+static IPluginSelf* s_self = nullptr;
+static std::atomic<bool> s_mySettingsChanged{ false };
+
+// Can arrive on the render thread, so only take note and act in the tick.
+static void OnMySettingChanged(const char* section, const char* key, const char* newValue)
+{
+    s_mySettingsChanged = true;
+}
+
+void StartSettings(IPluginSelf* self)   // call from PluginInit
+{
+    s_self = self;
+    if (auto registerOnChanged = PluginOptConfigOnChanged(self->config))
+        registerOnChanged(self, &OnMySettingChanged);
+    if (!PluginOptConfigAdmin(self->hooks))
+        self->logger->Warn(self, "The lamp controls need a ModLoader with interface 85 or later");
+}
+
+void DimTheLamp()   // call from your engine tick, when the player asks for it
+{
+    IPluginConfigAdmin* settings = PluginOptConfigAdmin(s_self->hooks);
+    if (!settings)
+        return;   // older ModLoader: this feature is off
+
+    // List
+    const int length = settings->ListSettings(nullptr, 0);
+    if (length < 0)
+        return;   // for example PLUGIN_CONFIG_ADMIN_NOT_READY: try on a later tick
+    std::string list(length + 1, '\0');
+    settings->ListSettings(&list[0], list.size());
+    list.resize(strlen(list.c_str()));   // one line per plugin and per setting
+
+    // Read
+    char value[768];
+    const int valueLength = settings->GetSetting("LampPost", "Light", "Brightness", value, sizeof(value));
+    if (valueLength < 0)
+        return;   // not installed, no such setting, ...
+    if (valueLength >= static_cast<int>(sizeof(value)))
+        return;   // value was cut to fit
+
+    // Check without writing: 0 = it would change, 1 = already that value, negative = refused
+    if (settings->SetSetting(s_self, "LampPost", "Light", "Brightness", "40",
+                             PLUGIN_CONFIG_SET_CHECK_ONLY) != 0)
+        return;
+
+    // Set
+    if (settings->SetSetting(s_self, "LampPost", "Light", "Brightness", "40", 0) < 0)
+        s_self->logger->Warn(s_self, "Could not change the lamp's brightness");
+}
+
+void StopSettings()   // call from PluginShutdown
+{
+    if (auto unregisterOnChanged = PluginOptConfigOffChanged(s_self->config))
+        unregisterOnChanged(s_self, &OnMySettingChanged);
+}
+```
+
+Rules for the three `ConfigAdmin` calls:
+
+- Call them on the game thread only, from `Tick`, never from a render callback. Elsewhere they return `PLUGIN_CONFIG_ADMIN_WRONG_THREAD`. Until the plugins have started they return `PLUGIN_CONFIG_ADMIN_NOT_READY`, so don't rely on them in `PluginInit`.
+- Only running plugins with a config schema, and only the settings in it, can be reached. Plugin, section and key names match without regard to case.
+- A secret setting cannot be read: `GetSetting` returns `PLUGIN_CONFIG_ADMIN_REFUSED`, and its value in the list is empty. A setting is secret if its description is tagged `[secret]`, if its key contains `password`, `apikey`, `secret` or `token`, or if it is a String whose key ends in `key` (case does not matter).
+- Keybinds can be listed and read but not set. Hidden entries are not listed and cannot be set.
+- A value that is not allowed is refused with `PLUGIN_CONFIG_ADMIN_BAD_VALUE`, never clamped or adjusted: one outside the setting's type, range or choices, one with a control character, one that starts or ends with a space or is wrapped in quotes, and one the plugin's ini cannot hold.
+- A String value can be at most 767 bytes.
+- A number is never stored with a different value from the one you gave. A yes/no setting accepts `true`, `false`, `yes`, `no`, `1` or `0` and is stored as `1` or `0`. A choice is matched without regard to case and stored as the schema writes it.
+- `SetSetting` returns 0 when it changed the value and 1 when it already was that value (numbers are compared by value, anything else as text). A check-only call answers the same way, but cannot tell you that writing the file will fail.
+- `SetSetting` cannot be called from inside a change notice, not even check-only: on the game thread it returns `PLUGIN_CONFIG_ADMIN_BUSY`. Note what you need and do it in a later tick.
+- The list is tab-separated text, and a backslash, tab, CR or LF inside a field is written as `\\`, `\t`, `\r` or `\n`. Split on real line feeds and tabs first, then unescape each field. The comment above `IPluginConfigAdmin` in `plugin_interface.h` describes every field and return code.
+
+About change notices:
+
+- You hear about your own settings only. A plugin's own `Write*` calls tell nobody, and neither does a `SetSetting` that is check-only, refused or leaves the value as it is.
+- The notice runs on the thread that made the change: the render thread for the Config tab, the caller's game thread for `SetSetting`. Its text pointers are valid only during the call. Use `newValue` for the new value rather than reading the setting back.
+- Registering and unregistering are safe from any thread. It is the same list as `IPluginUIEvents::RegisterOnConfigChanged`, which only a client build has and which older ModLoaders have too.
+
 ## Interface versioning
 
 Your plugin declares the interface level it needs. A ModLoader refuses a plugin for its interface level only when that level is higher than the newest one the ModLoader knows, so the lower you can honestly declare, the more ModLoaders load your plugin, even when you build against the newest SDK.
