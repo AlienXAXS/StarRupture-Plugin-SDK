@@ -184,7 +184,26 @@ Case 'comment mentioning PLUGIN_DECLARED_INTERFACE does not count' (New-Plugin '
 # The header in this checkout.
 $real = Join-Path $PSScriptRoot '..\..\include\plugin_interface.h'
 if (Test-Path $real) {
-  Case 'real include\plugin_interface.h, unconverted plugin' (New-Plugin 'real-header' @{ 'src\plugin.cpp' = $unconverted }) 'REAL' ([System.IO.File]::ReadAllText((Resolve-Path $real)))
+  $realHeader = [System.IO.File]::ReadAllText((Resolve-Path $real))
+  Case 'real include\plugin_interface.h, unconverted plugin' (New-Plugin 'real-header' @{ 'src\plugin.cpp' = $unconverted }) 'REAL' $realHeader
+
+  # Interface 85, against the header in this checkout.
+  Case 'real header: an unconverted plugin gets 85' (New-Plugin 'real-85-unconverted' @{
+    'src\plugin.cpp' = $unconverted }) 85 $realHeader
+  Case 'real header: need 85' (New-Plugin 'real-85-need' @{
+    'P.vcxproj' = Vcxproj @(DefGroup 'Client Release|x64' 'PLUGIN_NEEDS_INTERFACE=85')
+    'src\plugin.cpp' = $converted }) 85 $realHeader
+  Case 'real header: Client 77, Server 85: the Server variant gets 85' (New-Plugin 'real-85-split' @{
+    'P.vcxproj' = Vcxproj @(
+      (DefGroup 'Client Release|x64' 'PLUGIN_NEEDS_INTERFACE=77'),
+      (DefGroup 'Server Release|x64' 'PLUGIN_NEEDS_INTERFACE=85'))
+    'src\plugin.cpp' = $converted }) 85 $realHeader 'Server'
+  Case 'real header: optional 85 does not raise the need' (New-Plugin 'real-85-optional' @{
+    'P.vcxproj' = Vcxproj @(DefGroup 'Client Release|x64' 'PLUGIN_OPTIONAL_INTERFACE=85')
+    'src\plugin.cpp' = $converted }) 75 $realHeader
+  Case 'real header: out of range, too high (86)' (New-Plugin 'real-85-high' @{
+    'P.vcxproj' = Vcxproj @(DefGroup 'Client Release|x64' 'PLUGIN_NEEDS_INTERFACE=86')
+    'src\plugin.cpp' = $converted }) 'ERROR:outside the 72 to 85' $realHeader
 }
 
 $failed = 0

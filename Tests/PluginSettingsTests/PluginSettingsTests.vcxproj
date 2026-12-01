@@ -1,0 +1,88 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  PluginSettingsTests : console test for the v85 settings members of
+  include/plugin_interface.h. Not part of the solution build. Build and run it with:
+
+    msbuild Tests\PluginSettingsTests\PluginSettingsTests.vcxproj /p:Configuration=Release /p:Platform=x64
+    msbuild Tests\PluginSettingsTests\PluginSettingsTests.vcxproj /p:Configuration=Optional /p:Platform=x64
+    msbuild Tests\PluginSettingsTests\PluginSettingsTests.vcxproj /p:Configuration=Need85 /p:Platform=x64
+    build\tests\plugin_settings_tests.exe
+    build\tests\plugin_settings_optional_tests.exe
+    build\tests\plugin_settings_need85_tests.exe
+
+  Release builds at the default need. Optional adds the optional interface level 85
+  on top of it (PLUGIN_OPTIONAL_INTERFACE), the way a plugin that uses the settings
+  members only when the loader has them does. Need85 sets PLUGIN_NEEDS_INTERFACE=85.
+
+  The tests need only plugin_interface.h, so nothing else is compiled.
+-->
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Optional|x64">
+      <Configuration>Optional</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Need85|x64">
+      <Configuration>Need85</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <VCProjectVersion>17.0</VCProjectVersion>
+    <Keyword>Win32Proj</Keyword>
+    <ProjectGuid>{7A2D4C91-5E38-4B6F-A0C7-1F9B83D5E264}</ProjectGuid>
+    <RootNamespace>PluginSettingsTests</RootNamespace>
+    <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Label="Configuration">
+    <ConfigurationType>Application</ConfigurationType>
+    <UseDebugLibraries>false</UseDebugLibraries>
+    <PlatformToolset>v143</PlatformToolset>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <PropertyGroup>
+    <OutDir>$(MSBuildThisFileDirectory)..\..\build\tests\</OutDir>
+    <IntDir>$(MSBuildThisFileDirectory)..\..\obj\Tests\PluginSettingsTests\$(Configuration)\</IntDir>
+    <TargetName>plugin_settings_tests</TargetName>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)'=='Optional'">
+    <TargetName>plugin_settings_optional_tests</TargetName>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)'=='Need85'">
+    <TargetName>plugin_settings_need85_tests</TargetName>
+  </PropertyGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <WarningLevel>Level4</WarningLevel>
+      <SDLCheck>true</SDLCheck>
+      <ConformanceMode>true</ConformanceMode>
+      <LanguageStandard>stdcpp20</LanguageStandard>
+      <PreprocessorDefinitions>_CONSOLE;NOMINMAX;_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(MSBuildThisFileDirectory)..\..\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+    <Link>
+      <SubSystem>Console</SubSystem>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)'=='Optional'">
+    <ClCompile>
+      <PreprocessorDefinitions>PLUGIN_OPTIONAL_INTERFACE=85;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)'=='Need85'">
+    <ClCompile>
+      <PreprocessorDefinitions>PLUGIN_NEEDS_INTERFACE=85;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClCompile Include="plugin_settings_tests.cpp" />
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+</Project>
