@@ -1237,6 +1237,8 @@ A feature is a part of your plugin that can be off while the rest runs. Without 
 resolve is core: one miss after a game update refuses the whole plugin. With one, a miss on a key
 the feature lists turns off only that feature.
 
+Let a server host turn your mod's features off: see ServerUtility's [Add your mod's rules to ServerUtility](https://github.com/StarRupture-ModLoader/StarRupture-Plugin-ServerUtility/blob/main/docs/mod-rules.md).
+
 **Declare.** `IPluginHookScanner::DeclareFeature(self, &desc)` (appended in v73;
 `PluginFeatureDesc` in `plugin_interface.h`), or `PluginMap::DeclareFeatures` from `plugin_map.h`.
 Call it in `OnPluginLoadHooks`, before the resolves it covers; a miss before the declaration is a
