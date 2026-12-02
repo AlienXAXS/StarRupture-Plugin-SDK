@@ -1,6 +1,6 @@
 # StarRupture Plugin SDK
 
-Everything you need to build plugins for the [StarRupture ModLoader](https://github.com/AlienXAXS/StarRupture-ModLoader) — without forking or building the modloader itself.
+Everything you need to build plugins for the [StarRupture ModLoader](https://github.com/StarRupture-ModLoader/StarRupture-ModLoader) — without forking or building the modloader itself.
 
 Making one DLL run on every game build? Start with [MultiVersionGuide.md](MultiVersionGuide.md).
 

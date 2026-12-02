@@ -2,7 +2,7 @@
 
 > End-user documentation is in [README.md](README.md) and [How To Use](How%20To%20Use.md).
 
-> **Building a plugin?** Use the [StarRupture-Plugin-SDK](https://github.com/AlienXAXS/StarRupture-Plugin-SDK) repo — it contains the headers, UE5 SDK, ExamplePlugin template, and pre-built `dwmapi.dll` releases. You do **not** need to fork or build the modloader itself.
+> **Building a plugin?** Use the [StarRupture-Plugin-SDK](https://github.com/StarRupture-ModLoader/StarRupture-Plugin-SDK) repo — it contains the headers, UE5 SDK, ExamplePlugin template, and pre-built `dwmapi.dll` releases. You do **not** need to fork or build the modloader itself.
 
 This guide covers building the mod loader from source, creating new plugins, the full plugin API, and the interface version changelog.
 
@@ -666,7 +666,7 @@ New to this? [Make your plugin work on every game build](MultiVersionGuide.md) i
 
 From v72 the loader carries its own version map: rows for each game build it supports, kept up to
 date by its CI. What the map holds, how the loader picks a row and how the map reaches players is in
-[VersionMap.md](https://github.com/AlienXAXS/StarRupture-ModLoader/blob/main/VersionMap.md). With `PLUGIN_SCAN_FLAG_MAP_KEY`, `hookName` is a key in that map, and `pattern` and
+[VersionMap.md](https://github.com/StarRupture-ModLoader/StarRupture-ModLoader/blob/main/VersionMap.md). With `PLUGIN_SCAN_FLAG_MAP_KEY`, `hookName` is a key in that map, and `pattern` and
 `candidates` become your own fallback, each of which may be null. Main module only. The map also holds
 rows for the dedicated server builds the loader knows (currently CL 127004), served only when the
 running server exe matches that build exactly; a server plugin asks for the same keys as a client
@@ -1289,7 +1289,7 @@ do the same for `UMassSignalSubsystem::CachedWorld`; they are templates so only 
 4. Otherwise the key is unresolved: a declared feature turns off, and a key outside any feature
    refuses the plugin (an error in the failure window).
 
-The loader's [Selection](https://github.com/AlienXAXS/StarRupture-ModLoader/blob/main/VersionMap.md#selection)
+The loader's [Selection](https://github.com/StarRupture-ModLoader/StarRupture-ModLoader/blob/main/VersionMap.md#selection)
 has the full rules (absent rows, AMBIGUOUS, shared names).
 
 **What players see.** The plugin loads. The failure window lists each
@@ -1306,7 +1306,7 @@ or incompatible for:
   plugin before v70 is judged as built for a game build before CL-127004, below;
 - no built CL: a tail that sets `PLUGIN_MAP_MIGRATED` but names no game build is refused on every
   build, and on another build than its own a plugin must be migrated (see
-  [Admission](https://github.com/AlienXAXS/StarRupture-ModLoader/blob/main/VersionMap.md#admission));
+  [Admission](https://github.com/StarRupture-ModLoader/StarRupture-ModLoader/blob/main/VersionMap.md#admission));
 - the core globals missing: `GetSdkGlobals` returned none (the loader could not find GObjects,
   `FName::AppendString` or `GWorld`), or `PluginInit` did not take them;
 - any unresolved key that is in no declared feature.
@@ -1349,7 +1349,7 @@ static PluginInfo s_pluginInfo = {
 compiled for (`PLUGIN_GAME_BUILT_CL`), not the loader's. On any other build it lists, the plugin runs
 only if it is interface v72 or later, sets `PLUGIN_MAP_MIGRATED` and calls `GetSdkGlobals` in
 `PluginInit`; otherwise it is listed as **Incompatible**. The rule, with the cases for a plugin before
-v72 and for a tail that names no build, is in [Admission](https://github.com/AlienXAXS/StarRupture-ModLoader/blob/main/VersionMap.md#admission).
+v72 and for a tail that names no build, is in [Admission](https://github.com/StarRupture-ModLoader/StarRupture-ModLoader/blob/main/VersionMap.md#admission).
 
 #### When a server turns your plugin off
 
@@ -1489,7 +1489,7 @@ needed. To send the list, open an issue on this repository.
 Until the rows are there, your plugin can carry its own: `plugin_version_map.h` builds your rows from
 `version_map.generated.h` into the plugin, and the loader uses its shared row first and your
 plugin's row second (see
-[Selection](https://github.com/AlienXAXS/StarRupture-ModLoader/blob/main/VersionMap.md#selection)).
+[Selection](https://github.com/StarRupture-ModLoader/StarRupture-ModLoader/blob/main/VersionMap.md#selection)).
 
 Before you send the list, check that the plugin sets its build with `PluginGameBuild.props`
 (`PLUGIN_GAME_BUILT_CL`), sets `PLUGIN_MAP_MIGRATED` only once the migration checklist holds, and
