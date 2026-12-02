@@ -1,8 +1,34 @@
 #pragma once
 
 #include <windows.h>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
+
+// PLUGIN_NEEDS_INTERFACE: the interface level your plugin needs.
+//   Set it for the whole project (PreprocessorDefinitions), e.g. PLUGIN_NEEDS_INTERFACE=77.
+//   Unset, it is PLUGIN_INTERFACE_BASELINE (75). Allowed: 72 up to PLUGIN_INTERFACE_VERSION_MAX.
+//   Fill PluginInfo::interfaceVersion with PLUGIN_DECLARED_INTERFACE. A loader older than that refuses the plugin.
+//   Members added after your level are not declared: using one is a compile error (the compiler says the member does not exist; the comment beside the member gives the level to raise to).
+//   Raise it only when the compiler tells you to. The loader itself builds with PLUGIN_INTERFACE_HOST_BUILD and sees all.
+//   Members are hidden, and so are PluginReload, PLUGIN_RELOAD_* and the PluginLoadSetting and
+//   PluginUnloadSetting helpers below 73. Other flags and constants are not: PLUGIN_FIELD_ANY_SIZE and PluginCond_* came in at 74,
+//   PLUGIN_FIELD_LATE and PluginWindowFlags_MenuMouseWhereUncovered at 75. Use one only when your need covers its
+//   level; an older loader refuses the request or ignores the flag, and the feature stays off.
+//
+// PLUGIN_OPTIONAL_INTERFACE: the highest level your plugin uses only when the loader has it.
+//   Unset, it is your need. Allowed: your need up to PLUGIN_INTERFACE_VERSION_MAX. Your plugin still declares
+//   only its need, so it loads on every loader that has that level.
+//   Add PLUGIN_EXPORT_HOST_INFO() to one .cpp file (leaving it out is a link error once the optional level is
+//   above the need); a loader that has interface 80 then tells the plugin its own level, after GetPluginInfo and
+//   before OnPluginLoadHooks and PluginInit. Ask for a newer member through its PluginOpt accessor
+//   (PluginOptRegistry, PluginOptImages, PluginOptHostRules, PluginOptDL_AddTexturedTriangles,
+//   PluginOptServerAddress, PluginOptHostRulesState, PluginOptHostDenied, PluginOptSendToServerPlugin,
+//   PluginOptSendToClientPlugin): it returns nullptr
+//   unless the loader reported a level that has the member. Loaders
+//   below 80 never report, so on them every accessor above the plugin's need returns nullptr, even for a member
+//   that loader has. The plugin never reads past a loader's table.
+//   PluginHostHas(n) says whether the loader is known to have level n (the need always counts).
 
 // v19: Introduced IPluginSelf.  MIN bumped to 19.
 // v20: Added OnBeforeWorldEndPlay / OnAfterWorldEndPlay.  MIN remains 19.
@@ -918,7 +944,8 @@
 //      v78 functionality may deliberately declare 77 or 75, subject to its
 //      actual API requirements. Declaring 77 while calling the new function can
 //      read past a 1.24.0 loader's function table; every plugin calling
-//      DL_AddTexturedTriangles must declare 78. Current headers default to 78.
+//      DL_AddTexturedTriangles must declare 78. The header hides it while
+//      PLUGIN_NEEDS_INTERFACE is below 78.
 //      The batch uses fixed 16-bit indices into at most 65,535 vertices, and
 //      each draw list's vertex and index buffers together may total no more than
 //      16 MiB, including data already in the buffers and the incoming batch.
@@ -933,16 +960,168 @@
 //      may use. The pointer is appended after Images, preserving the existing
 //      prefix, and MIN stays at 70. A plugin declaring 79 is refused by a loader
 //      whose maximum is lower. A server plugin that wants to run on an older
-//      loader declares the older version, checks the loader's interface
-//      version, and uses the calls only when it is 79 or later: below 79 the
-//      HostRules pointer does not exist, and reading it reads past the table.
+//      loader declares the older version and does not use the calls: below 79
+//      the HostRules pointer does not exist, and reading it reads past the
+//      table. Before v80 the loader has no call that reports its own interface
+//      version; v80 adds PluginSetHostInfo, below.
+//      The header hides HostRules while PLUGIN_NEEDS_INTERFACE is below 79.
 //      The table is null on a generic build. Later versions add members
 //      after the ones here.
 // --- v79 ---
 //
+// v80 (2026-11-23): Adds IPluginRegistry and IPluginHooks::Registry, with
+//      GetPluginVersion (whether another plugin is loaded and enabled, and its
+//      version) and GetDeclaredFeatures (the features every running plugin
+//      declares, as tab-separated text; the loader also writes it to
+//      Logs\declared-features.v1.txt) and GetFeatureCatalog (the signed plugin
+//      catalog the project publishes next to the version object map, as text,
+//      from the loader's cache). The pointer is appended after
+//      HostRules, preserving the existing prefix, and MIN stays at 70. A
+//      plugin that uses it declares 80, so a loader below 80 refuses it (below
+//      80 the Registry pointer does not exist, and reading it reads past the
+//      table).
+//
+//      v80 also adds IPluginNetworkChannel::GetServerAddress, appended after
+//      UnregisterServerReadyCallback: a client plugin reads the address of the
+//      server it is connected to, as its own connection reports it, as lower-case
+//      UTF-8 text, so a pairing secret can be pinned to that server. It returns
+//      -1 when there is no address to give. A plugin that uses it declares 80, so
+//      a loader below 80 refuses it (below 80 the member does not exist, and
+//      reading it reads past the table). Later versions add members after the
+//      ones here.
+//
+//      v80 also adds an optional export, PluginSetHostInfo (see
+//      PLUGIN_EXPORT_HOST_INFO), so a plugin can use a member newer than its
+//      declared need only when the loader has it. After GetPluginInfo and before
+//      OnPluginLoadHooks and PluginInit the loader calls it once with a
+//      PluginHostInfo holding its own PLUGIN_INTERFACE_VERSION_MAX; an export that
+//      faults is handled like a fault in PluginInit. A loader below 80 never calls
+//      it, and ignores the export. A plugin that does not export it is untouched.
+// --- v80 ---
+//
+// v81 (2026-11-26): Adds IPluginNetworkChannel::GetHostRulesState, appended
+//      after GetServerAddress: a client plugin reads whether the rule set of the
+//      server it joined is in effect on the plugins' feature flags. Optional use
+//      needs no higher declared need: ask through PluginOptHostRulesState.
+// --- v81 ---
+//
+// v82 (2026-11-26): Adds IPluginNetworkChannel::IsDeniedByHost, appended after
+//      GetHostRulesState: a client plugin reads whether the server it joined has
+//      turned it off as a whole. Optional use needs no higher declared need: ask
+//      through PluginOptHostDenied.
+// --- v82 ---
+//
+// v83 (2026-11-26): Adds IPluginNetworkChannel::SendPacketToServerPlugin and
+//      SendPacketToClientPlugin, appended after IsDeniedByHost: a send addressed
+//      to a named plugin on the other side, for two plugins that work together.
+//      A receiver registers as before, and its handler
+//      can now also get packets from other plugins that name it. Optional use
+//      needs no higher declared need: ask through PluginOptSendToServerPlugin
+//      and PluginOptSendToClientPlugin.
+//      Also adds the PluginMapFlags bit PLUGIN_HANDLES_HOST_DENY. While a server
+//      has a plugin turned off as a whole, the loader takes its hooks out of the
+//      call path unless the plugin sets that bit: see the notes at the bit. No
+//      layout change, and the bit needs no higher declared need.
+// --- v83 ---
+//
 #define PLUGIN_INTERFACE_VERSION_MIN 70
-#define PLUGIN_INTERFACE_VERSION_MAX 79
-#define PLUGIN_INTERFACE_VERSION 79
+#define PLUGIN_INTERFACE_VERSION_MAX 83
+#define PLUGIN_INTERFACE_VERSION 83
+
+// The lowest level every loader since v1.23.0 accepts (their MAX is 75 or higher). A plugin that
+// does not set PLUGIN_NEEDS_INTERFACE gets this one.
+#define PLUGIN_INTERFACE_BASELINE 75
+
+#ifndef PLUGIN_NEEDS_INTERFACE
+#  ifdef PLUGIN_INTERFACE_HOST_BUILD
+#    define PLUGIN_NEEDS_INTERFACE PLUGIN_INTERFACE_VERSION_MAX
+#  else
+#    define PLUGIN_NEEDS_INTERFACE PLUGIN_INTERFACE_BASELINE
+#  endif
+#endif
+
+static_assert(PLUGIN_NEEDS_INTERFACE >= 72 && PLUGIN_NEEDS_INTERFACE <= PLUGIN_INTERFACE_VERSION_MAX,
+	"PLUGIN_NEEDS_INTERFACE must be between 72 and PLUGIN_INTERFACE_VERSION_MAX: set it in your project's "
+	"PreprocessorDefinitions to the lowest level your plugin uses, or remove it to get the baseline");
+
+// What a plugin declares in PluginInfo::interfaceVersion: the level it needs,
+// not the level of the header it was built with.
+#define PLUGIN_DECLARED_INTERFACE PLUGIN_NEEDS_INTERFACE
+
+// A plugin that mixes values across files (75 here, 79 there) fails to link.
+#if defined(_MSC_VER)
+#  define PLUGIN_INTERFACE_STRINGIZE2(x) #x
+#  define PLUGIN_INTERFACE_STRINGIZE(x) PLUGIN_INTERFACE_STRINGIZE2(x)
+#  pragma detect_mismatch("PluginNeedsInterface", PLUGIN_INTERFACE_STRINGIZE(PLUGIN_NEEDS_INTERFACE))
+#endif
+
+// The highest level the plugin uses only when the loader has it (v80). Unset, it is the need.
+#ifndef PLUGIN_OPTIONAL_INTERFACE
+#  define PLUGIN_OPTIONAL_INTERFACE PLUGIN_NEEDS_INTERFACE
+#endif
+
+static_assert(PLUGIN_OPTIONAL_INTERFACE >= PLUGIN_NEEDS_INTERFACE && PLUGIN_OPTIONAL_INTERFACE <= PLUGIN_INTERFACE_VERSION_MAX,
+	"PLUGIN_OPTIONAL_INTERFACE must be between PLUGIN_NEEDS_INTERFACE and PLUGIN_INTERFACE_VERSION_MAX");
+
+#if defined(_MSC_VER)
+#  pragma detect_mismatch("PluginOptionalInterface", PLUGIN_INTERFACE_STRINGIZE(PLUGIN_OPTIONAL_INTERFACE))
+#endif
+
+// What a loader that has interface 80 tells a plugin that exports PluginSetHostInfo, once per
+// load, after GetPluginInfo and before PluginInit. structSize is sizeof of the struct the
+// loader fills; fields are only ever appended. hostInterface is the loader's own
+// PLUGIN_INTERFACE_VERSION_MAX.
+struct PluginHostInfo
+{
+	uint32_t structSize;
+	uint32_t hostInterface;
+};
+static_assert(sizeof(PluginHostInfo) == 8, "v80 layout");
+
+typedef void (*PluginSetHostInfoFunc)(const PluginHostInfo* info);
+#define PLUGIN_SET_HOST_INFO_FUNC_NAME "PluginSetHostInfo"
+
+// The level the loader reported, 0 until it does. A loader below 80 never calls the export.
+inline std::atomic<uint32_t>& PluginHostLevelStore()
+{
+	static std::atomic<uint32_t> level{ 0 };
+	return level;
+}
+
+// The body of the PluginSetHostInfo export. PLUGIN_EXPORT_HOST_INFO() calls it.
+inline void PluginRecordHostInfo(const PluginHostInfo* info)
+{
+	if (info && info->structSize >= offsetof(PluginHostInfo, hostInterface) + sizeof(uint32_t))
+		PluginHostLevelStore().store(info->hostInterface, std::memory_order_release);
+}
+
+// The interface level of the running loader: the one it reported, else the level this plugin
+// declares (every loader that loaded the plugin has at least that).
+inline uint32_t PluginHostLevel()
+{
+	const uint32_t reported = PluginHostLevelStore().load(std::memory_order_acquire);
+	return reported ? reported : static_cast<uint32_t>(PLUGIN_DECLARED_INTERFACE);
+}
+
+// True when the running loader has interface level n.
+inline bool PluginHostHas(uint32_t n)
+{
+	return PluginHostLevel() >= n;
+}
+
+// A plugin that asks for a member above its need must export PluginSetHostInfo, or no
+// accessor would ever turn on. Naming the symbol here makes a missing
+// PLUGIN_EXPORT_HOST_INFO() a link error (LNK2001) instead of a silent null.
+#if defined(_MSC_VER) && !defined(PLUGIN_INTERFACE_HOST_BUILD) && PLUGIN_OPTIONAL_INTERFACE > PLUGIN_NEEDS_INTERFACE
+#  pragma comment(linker, "/include:PluginSetHostInfo")
+#endif
+
+// Put this once in one .cpp file of the plugin. It defines the PluginSetHostInfo export.
+#define PLUGIN_EXPORT_HOST_INFO()                                                              \
+	extern "C" __declspec(dllexport) void PluginSetHostInfo(const PluginHostInfo* info)         \
+	{                                                                                           \
+		PluginRecordHostInfo(info);                                                             \
+	}
 
 enum class PluginLogLevel { Trace = 0, Debug = 1, Info = 2, Warn = 3, Error = 4 };
 enum class ConfigValueType { String, Integer, Float, Boolean, Keybind, Choice /* v71 */, Hidden /* v71 */ };
@@ -1398,7 +1577,9 @@ struct PluginFeatureDesc
                                         // late field resolve. Read it, never write it, and never keep a copy as
                                         // "what the build allows": the loader owns the flag until the plugin unloads.
                                         // Read it where the feature acts, and put back anything the feature changed
-                                        // when it turns false.
+                                        // when it turns false. From a thread other than the game thread, read it
+                                        // with std::atomic_ref<bool> (PluginMapFeature::On() does), so each read
+                                        // goes to memory and sees the loader's latest value.
 };
 
 #define PLUGIN_FEATURE_DESC_INIT { (uint32_t)sizeof(PluginFeatureDesc),                                    nullptr, nullptr, nullptr, 0, nullptr, 0, nullptr }
@@ -1530,7 +1711,10 @@ struct IPluginHookScanner
 	// miss. True when declared; false, and nothing declared, when the call is
 	// outside OnPluginLoadHooks, the description is malformed, or the id was
 	// declared already. A feature that is not declared leaves its keys core.
-	bool (*DeclareFeature)(const IPluginSelf* self, const PluginFeatureDesc* desc);
+	// Raise PLUGIN_NEEDS_INTERFACE to 73 to use this.
+#if PLUGIN_NEEDS_INTERFACE >= 73
+	bool (*DeclareFeature)(const IPluginSelf* self, const PluginFeatureDesc* desc);   // since v73
+#endif
 };
 
 static_assert(offsetof(IPluginHookScanner, ResolveRequired)                ==   0, "v70 layout");
@@ -1549,7 +1733,9 @@ static_assert(offsetof(IPluginHookScanner, ReportWarning)                  ==  9
 static_assert(offsetof(IPluginHookScanner, HasFailures)                    == 104, "v70 layout");
 static_assert(offsetof(IPluginHookScanner, Resolve)                        == 112, "v70 layout");
 static_assert(offsetof(IPluginHookScanner, ResolveField)                   == 120, "v72 starts where v71 ended");
+#if PLUGIN_NEEDS_INTERFACE >= 73
 static_assert(offsetof(IPluginHookScanner, DeclareFeature)                 == 128, "v73 starts where v72 ended");
+#endif
 
 typedef void* HookHandle;
 namespace SDK { class UWorld; class UTexture2D; }
@@ -1712,7 +1898,10 @@ struct IPluginEngineEvents
 	// characters). Safe to call from any thread, and the loader never calls
 	// back to ask: it only reads the reason. self is the IPluginSelf given to
 	// PluginInit. A plugin that unloads or reloads starts with no reason.
-	void (*SetBusyReason)(const IPluginSelf* self, const char* reason);
+	// Raise PLUGIN_NEEDS_INTERFACE to 73 to use this.
+#if PLUGIN_NEEDS_INTERFACE >= 73
+	void (*SetBusyReason)(const IPluginSelf* self, const char* reason);   // since v73
+#endif
 };
 
 static_assert(offsetof(IPluginEngineEvents, RegisterOnInit)                       ==   0, "v70 layout");
@@ -1734,7 +1923,9 @@ static_assert(offsetof(IPluginEngineEvents, GetLoadPackageAddress)              
 static_assert(offsetof(IPluginEngineEvents, GetAssetDataFastGetAssetAddress)      == 128, "v70 layout");
 static_assert(offsetof(IPluginEngineEvents, GetSdkGlobals)                        == 136, "v72 starts where v71 ended");
 static_assert(offsetof(IPluginEngineEvents, IsGameThread)                         == 144, "v72 layout");
+#if PLUGIN_NEEDS_INTERFACE >= 73
 static_assert(offsetof(IPluginEngineEvents, SetBusyReason)                        == 152, "v73 starts where v72 ended");
+#endif
 
 struct IPluginWorldEvents
 {
@@ -2393,12 +2584,15 @@ struct IModLoaderImGui
 	// sets; pass 0 for an axis to keep that axis auto-fitted, e.g.
 	// SetNextWindowSize(540, 0, PluginCond_Always) is a fixed width with an
 	// auto height.
-	void (*SetNextWindowSize)(float width, float height, int condition);
+	// Raise PLUGIN_NEEDS_INTERFACE to 74 to use this and the next member.
+#if PLUGIN_NEEDS_INTERFACE >= 74
+	void (*SetNextWindowSize)(float width, float height, int condition);   // since v74
 
 	// ImGui::SetNextWindowSizeConstraints, plain minimum and maximum (no
 	// callback). A minimum width keeps an auto-sized window from collapsing to
 	// a narrow strip. Pass FLT_MAX for a limit you do not want.
-	void (*SetNextWindowSizeConstraints)(float min_width, float min_height, float max_width, float max_height);
+	void (*SetNextWindowSizeConstraints)(float min_width, float min_height, float max_width, float max_height);   // since v74
+#endif
 
 	// Submit one textured indexed triangle batch to a draw list obtained from a
 	// draw-list getter during the current render callback. Indices are
@@ -2418,15 +2612,22 @@ struct IModLoaderImGui
 	// by the loader, so callers must use a current-frame getter result. This
 	// appended slot is an interface-78 extension; a plugin may use it
 	// only with a loader that implements this expanded table.
+	// Raise PLUGIN_NEEDS_INTERFACE to 78 to use this.
+#if PLUGIN_NEEDS_INTERFACE >= 78
 	PluginDrawResult (*DL_AddTexturedTriangles)(PluginDrawList dl, PluginTextureHandle tex,
 		const PluginDrawVertex* vertices, uint32_t vertex_count,
-		const PluginDrawIndex* indices, uint32_t index_count);
+		const PluginDrawIndex* indices, uint32_t index_count);   // since v78
+#endif
 };
 
 static_assert(offsetof(IModLoaderImGui, IsKeyPressed) == 2024, "v71 starts where v70 ended");
+#if PLUGIN_NEEDS_INTERFACE >= 74
 static_assert(offsetof(IModLoaderImGui, SetNextWindowSize) == 2032, "v74 starts where v73 ended");
 static_assert(offsetof(IModLoaderImGui, SetNextWindowSizeConstraints) == 2040, "v74 appends in order");
+#endif
+#if PLUGIN_NEEDS_INTERFACE >= 78
 static_assert(offsetof(IModLoaderImGui, DL_AddTexturedTriangles) == 2048, "v78 bulk triangle API appends after v74");
+#endif
 
 typedef void (*PluginImGuiRenderCallback)(IModLoaderImGui* imgui);
 
@@ -2622,11 +2823,16 @@ struct PluginPanelDesc
 	// title bar, so a label may repeat one in renderFn. Runs also while the
 	// panel is collapsed. Read only when the plugin declares interface 75 or
 	// later; a plugin built before leaves it out and the loader never looks.
+	// Raise PLUGIN_NEEDS_INTERFACE to 75 to use this.
+#if PLUGIN_NEEDS_INTERFACE >= 75
 	PluginImGuiRenderCallback titleBarFn;
+#endif
 };
 
 static_assert(offsetof(PluginPanelDesc, renderFn)   == 16, "v15 layout");
+#if PLUGIN_NEEDS_INTERFACE >= 75
 static_assert(offsetof(PluginPanelDesc, titleBarFn) == 24, "v75 starts where v15 ended");
+#endif
 
 typedef void* PanelHandle;
 typedef void* WidgetHandle;
@@ -2715,9 +2921,11 @@ struct IPluginUIEvents
 	bool (*IsOverlayOpen)();
 
 	// --- v75 ---
+	// Raise PLUGIN_NEEDS_INTERFACE to 75 to use the next two members.
+#if PLUGIN_NEEDS_INTERFACE >= 75
 	// True while the panel is collapsed to its title bar. False for a null or
 	// stale handle. Safe from any thread.
-	bool (*IsPanelCollapsed)(PanelHandle handle);
+	bool (*IsPanelCollapsed)(PanelHandle handle);   // since v75
 	// Collapse the panel to its title bar (true) or expand it again (false).
 	// A collapsed panel keeps its width, shows only the title bar (with the
 	// buttons titleBarFn draws and the close button) and does not call
@@ -2725,12 +2933,15 @@ struct IPluginUIEvents
 	// panel is closed too: it then opens in that state. The state is kept for
 	// the session but not saved by the loader. Ignored for a null or stale
 	// handle. Safe from any thread; the window changes on the next frame.
-	void (*SetPanelCollapsed)(PanelHandle handle, bool collapsed);
+	void (*SetPanelCollapsed)(PanelHandle handle, bool collapsed);   // since v75
+#endif
 };
 
 static_assert(offsetof(IPluginUIEvents, IsOverlayOpen)      == 120, "v71 starts where v70 ended");
+#if PLUGIN_NEEDS_INTERFACE >= 75
 static_assert(offsetof(IPluginUIEvents, IsPanelCollapsed)   == 128, "v75 starts where v71 ended");
 static_assert(offsetof(IPluginUIEvents, SetPanelCollapsed)  == 136, "v75 layout");
+#endif
 
 // ---------------------------------------------------------------------------
 // In-world debug drawing (v50, client only) -- hooks->HUD->DebugDraw
@@ -2965,7 +3176,177 @@ struct IPluginNetworkChannel
 	// Fires when IsServerReady() becomes true; fires immediately if it already is.
 	void (*RegisterServerReadyCallback)(const IPluginSelf* self, PluginServerReadyCallback callback);
 	void (*UnregisterServerReadyCallback)(const IPluginSelf* self, PluginServerReadyCallback callback);
+
+	// v80 -- appended at the end, do not relocate. Client side: the address of the
+	// server this client is connected to, as its own connection reports it, as
+	// UTF-8 text "ip:port", lower-cased, so a plugin can pin a pairing secret to
+	// the server instead of trusting anything the server says about itself.
+	//
+	// Same text convention as GetDeclaredFeatures: returns the full length of the
+	// text without the NUL, writes it NUL-terminated and cut to size, and with a
+	// null buf and a size of 0 only measures.
+	//
+	// Call it from Tick, once IsServerReady() is true. Not from PluginInit, not
+	// from a render or ImGui callback, not from a worker thread: it reads game
+	// objects, which only the game thread may. A plugin that needs the text in a
+	// render callback copies it during Tick into its own variable. The loader
+	// never logs the text, and neither should a plugin.
+	//
+	// Returns -1 when there is no address to give, and then the plugin must not
+	// pin and must not answer a pairing challenge. That is: a dedicated server or
+	// a generic build, no world or network driver, no connection to a server (main
+	// menu, travelling, single player, the listen host itself), a game build whose
+	// address call the loader could not place, a call from a thread other than the
+	// game thread, a call that faulted, an empty text, or the engine's own text
+	// "Invalid" (a connection with no address).
+	//
+	// The text is whatever the engine prints for the route. A direct connection
+	// prints the IPv4 address and port, for example "203.0.113.7:7780"; a relay or
+	// peer route may print something else. Pin the text as it is, and treat a
+	// changed text as a different server.
+	// Raise PLUGIN_NEEDS_INTERFACE to 80 to use this.
+#if PLUGIN_NEEDS_INTERFACE >= 80
+	int (*GetServerAddress)(char* buf, size_t size);   // since v80
+#endif
+
+	// v81 -- appended at the end, do not relocate. Client side: whether a rule set
+	// from the joined server is in effect.
+	//
+	//   1  the server sent a rule set, and every PluginFeatureDesc::enabled flag
+	//      already reflects it. A set that denies nothing counts too.
+	//   0  the server runs the mod loader and no rule set is in effect: none has
+	//      arrived, or none will.
+	//  -1  anything else: single player, a listen host, a dedicated server, a
+	//      generic build, no connection, or a server without the mod loader.
+	//
+	// The value turns 1 only after the flags were written, and leaves 1 before the
+	// flags are handed back, so on the game thread a 1 never goes with a stale
+	// flag. It can change at any time (the set arrives after the join, and ends
+	// with the connection), so read it again rather than keeping it. It reads
+	// atomics only and is safe from any thread. A thread other than the game
+	// thread may see the value and the flags a moment apart: act on them on the
+	// game thread.
+	// Raise PLUGIN_NEEDS_INTERFACE to 81 to use this.
+#if PLUGIN_NEEDS_INTERFACE >= 81
+	int (*GetHostRulesState)();   // since v81
+#endif
+
+	// v82 -- appended at the end, do not relocate. Client side: whether the joined
+	// server's host has turned this plugin off as a whole. Pass your own self.
+	//
+	//   1  turned off.
+	//   0  not turned off. Also single player, a listen host, a dedicated server,
+	//      a generic build and no rule set.
+	//
+	// While it is 1 the loader:
+	//   - draws none of the plugin's widgets, menu rows or HUD post-render
+	//     callbacks, runs no menu row clicks and greys its config page;
+	//   - closes its open panels the normal way, so panel-closed callbacks run.
+	//     They do not reopen on an allow, and SetPanelOpen does nothing;
+	//   - gives it no key presses, wheel turns or console commands, and takes
+	//     no key from the game on its behalf;
+	//   - for what the plugin does inside a call the loader makes into it:
+	//     IsKeyHeld is false and the DebugDraw Draw* functions draw nothing
+	//     (the clearing calls still work). An input capture or passthrough token
+	//     taken in such a call, before or during the deny, has no effect until
+	//     an allow. Releasing it works as always.
+	//
+	// "Inside a call" goes by the loader call running on the thread, not by whose
+	// code is executing. Anything reached during a call into this plugin counts
+	// as this plugin, including another plugin's detour or exported function.
+	// This plugin's detour or exported function, reached during a call into
+	// another plugin, counts as that one. So a deny can also catch what another
+	// plugin does there.
+	//
+	// It cannot block what the plugin does outside any such call: on its own
+	// threads, or in a detour the game calls outside every loader call. A token
+	// taken, a key read or a shape drawn there works as before, so a plugin that
+	// can hold a capture or passthrough token must release it when it reads 1.
+	// Nor does it undo or stop what the plugin does by other means: debug shapes
+	// already drawn, UI it makes through the engine, patches and other changes
+	// to the game, direct reads of the keyboard or mouse, and its network
+	// traffic. Ticks, key releases, events and its other callbacks still run, so
+	// the plugin can undo its changes. From v83 its hooks are taken out of the
+	// call path unless it sets PLUGIN_HANDLES_HOST_DENY: see PluginMapFlags.
+	//
+	// It can change at any time and goes back to 0 when the host allows the plugin
+	// again or the connection ends, so read it each tick rather than keeping it.
+	// While it is 1, a key release can arrive with no press before it. Safe from
+	// any thread.
+	// Raise PLUGIN_NEEDS_INTERFACE to 82 to use this.
+#if PLUGIN_NEEDS_INTERFACE >= 82
+	int (*IsDeniedByHost)(const IPluginSelf* self);   // since v82
+#endif
+
+	// v83 -- appended at the end, do not relocate. Send to a named plugin on the
+	// other side, which need not be a copy of yours. The packet is the one the
+	// plain sends make, with targetPlugin where your own name would be, so it
+	// reaches the handler the target registered itself for typeTag
+	// (RegisterServerMessageHandler or RegisterMessageHandler); its pluginName
+	// argument is the target's own name. The receiver is not told which plugin
+	// sent it: if that matters, say so in the payload, and treat it as unproven.
+	//
+	// SendPacketToServerPlugin is the client side, SendPacketToClientPlugin the
+	// authority side (dedicated server or listen host). Both return:
+	//   1  queued.
+	//   0  not ready. To the server: no connection, or IsServerReady() is false.
+	//      To a client: it has not reported its plugins yet, or the controller
+	//      has no connection (the listen host's own controller has none). Also
+	//      returned when the send itself fails.
+	//  -1  the other side does not have targetPlugin loaded. To the server this
+	//      is known only from a list the server sends after you join; until it
+	//      arrives, or from an older server, the packet goes out and returns 1.
+	//      From v83 a server sends its list again about a second after its
+	//      plugins change; an older one sends it only when you report, so a
+	//      plugin it loads later returns -1 until then. A very long list can be
+	//      cut short, and a plugin left out of it returns -1.
+	//  -2  bad arguments, nothing sent: a null self, controller, name or tag; an
+	//      empty name or tag, or one over 256 bytes or holding a control
+	//      character; a name holding ':' or starting with '$' (the loader's
+	//      own); data null while size is above 0; size above 65536.
+	//  -3  wrong side: SendPacketToServerPlugin on the authority, or
+	//      SendPacketToClientPlugin anywhere else.
+	//
+	// A size of 0 is allowed. The sender's version is not checked, so put your
+	// own protocol version in the payload. One check can still drop a packet
+	// after a 1: if the client also has a plugin with the target's name, at a
+	// version the loader does not pair with the server's copy, the server drops
+	// what that client sends it. 1 does not promise that the target
+	// registered a handler. Call them from the game thread, as for
+	// SendPacketToServer and SendPacketToClient: the loader does not move a send
+	// to the game thread for you.
+	// Raise PLUGIN_NEEDS_INTERFACE to 83 to use these.
+#if PLUGIN_NEEDS_INTERFACE >= 83
+	int (*SendPacketToServerPlugin)(const IPluginSelf* self, const char* targetPlugin,
+		const char* typeTag, const uint8_t* data, size_t size);   // since v83
+	int (*SendPacketToClientPlugin)(void* playerController, const IPluginSelf* self, const char* targetPlugin,
+		const char* typeTag, const uint8_t* data, size_t size);   // since v83
+#endif
 };
+
+static_assert(offsetof(IPluginNetworkChannel, UnregisterServerReadyCallback) == 15 * sizeof(void*), "v56 layout");
+#if PLUGIN_NEEDS_INTERFACE >= 83
+static_assert(offsetof(IPluginNetworkChannel, GetServerAddress)              == 16 * sizeof(void*), "v80 starts where v56 ended");
+static_assert(offsetof(IPluginNetworkChannel, GetHostRulesState)             == 17 * sizeof(void*), "v81 starts where v80 ended");
+static_assert(offsetof(IPluginNetworkChannel, IsDeniedByHost)                == 18 * sizeof(void*), "v82 starts where v81 ended");
+static_assert(offsetof(IPluginNetworkChannel, SendPacketToServerPlugin)      == 19 * sizeof(void*), "v83 starts where v82 ended");
+static_assert(offsetof(IPluginNetworkChannel, SendPacketToClientPlugin)      == 20 * sizeof(void*), "v83 second slot");
+static_assert(sizeof(IPluginNetworkChannel)                                  == 21 * sizeof(void*), "v83 layout");
+#elif PLUGIN_NEEDS_INTERFACE >= 82
+static_assert(offsetof(IPluginNetworkChannel, GetServerAddress)              == 16 * sizeof(void*), "v80 starts where v56 ended");
+static_assert(offsetof(IPluginNetworkChannel, GetHostRulesState)             == 17 * sizeof(void*), "v81 starts where v80 ended");
+static_assert(offsetof(IPluginNetworkChannel, IsDeniedByHost)                == 18 * sizeof(void*), "v82 starts where v81 ended");
+static_assert(sizeof(IPluginNetworkChannel)                                  == 19 * sizeof(void*), "v82 layout");
+#elif PLUGIN_NEEDS_INTERFACE >= 81
+static_assert(offsetof(IPluginNetworkChannel, GetServerAddress)              == 16 * sizeof(void*), "v80 starts where v56 ended");
+static_assert(offsetof(IPluginNetworkChannel, GetHostRulesState)             == 17 * sizeof(void*), "v81 starts where v80 ended");
+static_assert(sizeof(IPluginNetworkChannel)                                  == 18 * sizeof(void*), "v81 layout");
+#elif PLUGIN_NEEDS_INTERFACE >= 80
+static_assert(offsetof(IPluginNetworkChannel, GetServerAddress)              == 16 * sizeof(void*), "v80 starts where v56 ended");
+static_assert(sizeof(IPluginNetworkChannel)                                  == 17 * sizeof(void*), "v80 layout");
+#else
+static_assert(sizeof(IPluginNetworkChannel)                                  == 16 * sizeof(void*), "v56 layout");
+#endif
 
 // ---------------------------------------------------------------------------
 // Native pointers (v21)
@@ -3125,6 +3506,10 @@ struct IPluginHttpServer
 	void (*RegisterOnRawRequest)(PluginHttpRequestFilterCallback callback);
 
 	// Unregister a raw-request filter. No-op if not registered.
+	// From ModLoader 1.28.0 this does not wait for a call of the filter already
+	// running on another thread (earlier loaders did). The loader keeps the plugin
+	// DLL loaded until that call returns, but not memory the plugin frees itself:
+	// if the filter uses any, count its calls and free it once none is running.
 	void (*UnregisterOnRawRequest)(PluginHttpRequestFilterCallback callback);
 
 	// -----------------------------------------------------------------------
@@ -3139,6 +3524,7 @@ struct IPluginHttpServer
 	bool (*AddRawRoute)(const IPluginSelf* self, const char* urlPrefix, PluginHttpRouteCallback callback);
 
 	// Unregister a previously added raw-response route. No-op if not registered.
+	// Like UnregisterOnRawRequest, it does not wait for a running call.
 	// Always call during PluginShutdown to avoid dangling callback pointers.
 	void (*RemoveRawRoute)(const IPluginSelf* self, const char* urlPrefix);
 };
@@ -3650,6 +4036,8 @@ struct IPluginGameMenu
 	bool (*IsPauseMenuOpen)();
 
 	// --- v74 ---
+	// Raise PLUGIN_NEEDS_INTERFACE to 74 to use the next three members.
+#if PLUGIN_NEEDS_INTERFACE >= 74
 	// The game's UI state as PluginUIState bits: IN_GAMEPLAY, PAUSE_MENU and
 	// CURSOR_UP. Safe from any thread: one atomic read of the state as of the
 	// last game tick, so it lags by up to a frame.
@@ -3658,7 +4046,7 @@ struct IPluginGameMenu
 	// loader reads them from the game only while a plugin has a
 	// RegisterOnUIStateChanged callback for one of them; for the menu bits,
 	// register a callback.
-	uint64_t (*GetUIState)();
+	uint64_t (*GetUIState)();   // since v74
 
 	// Calls callback on the GAME THREAD whenever a bit in mask changes (pass
 	// ~0ull for every bit), with the whole state before and after the change.
@@ -3672,13 +4060,16 @@ struct IPluginGameMenu
 
 	// Removes a registration, matched by callback and userData. Any thread,
 	// including from inside the callback.
-	void (*UnregisterOnUIStateChanged)(PluginUIStateCallback callback, void* userData);
+	void (*UnregisterOnUIStateChanged)(PluginUIStateCallback callback, void* userData);   // since v74
+#endif
 };
 
 static_assert(offsetof(IPluginGameMenu, IsPauseMenuOpen)            == 32, "v71 starts where v70 ended");
+#if PLUGIN_NEEDS_INTERFACE >= 74
 static_assert(offsetof(IPluginGameMenu, GetUIState)                 == 40, "v74 starts where v71 ended");
 static_assert(offsetof(IPluginGameMenu, RegisterOnUIStateChanged)   == 48, "v74 layout");
 static_assert(offsetof(IPluginGameMenu, UnregisterOnUIStateChanged) == 56, "v74 layout");
+#endif
 
 // ---------------------------------------------------------------------------
 // Pak mounting and asset loading (v67) -- all builds
@@ -4049,6 +4440,113 @@ static_assert(offsetof(IPluginHostRules, RegisterOnAdminAnswer)          ==  88,
 static_assert(offsetof(IPluginHostRules, UnregisterOnAdminAnswer)        ==  96, "v79 layout");
 static_assert(sizeof(IPluginHostRules)                                   == 13 * sizeof(void*), "v79 layout");
 
+// ---------------------------------------------------------------------------
+// IPluginRegistry (v80) -- questions about the other plugins
+// ---------------------------------------------------------------------------
+//
+// Read-only. Every build target.
+//
+// GetPluginVersion asks whether a plugin is loaded and enabled, and which
+// version it is. name is the plugin's PluginInfo name, compared without regard
+// to case. On true, out holds the version as NUL-terminated text and cap is its
+// size in bytes. True only while the plugin is running: a plugin that is not
+// there, is disabled, was unloaded (the overlay's RELOAD button unloads a
+// plugin before it loads it again), is part-way through a shutdown or reload, or
+// was switched off after a crash returns false, and out is left as an empty string. Also false for a null or
+// empty name, and when cap is too small for the whole version: out is then
+// empty, never a cut version, so a buffer of 64 bytes is always enough. out may
+// be null to ask only whether the plugin is running.
+//
+// Call it from Tick, or from PluginInit for a plugin that was running already;
+// not from a render callback, because it takes the plugin list's lock and a
+// reload holds that lock while it waits for running render callbacks to finish.
+// It never touches a game object, a file or the heap. A plugin that has not
+// finished its own PluginInit (the caller included) reads as not loaded. No
+// pointer is returned, so nothing the caller holds can go stale. The answer is
+// true for the instant of the call: the plugin can be reloaded a moment later,
+// so ask again each time it matters (every few seconds, not once at start).
+//
+// A plugin that declares interface 80 is refused by an older loader, so the
+// pointer is there whenever the plugin runs (null on a generic build; check it):
+//
+//     char version[64];
+//     if (hooks->Registry && hooks->Registry->GetPluginVersion("BetterCheats", version, sizeof(version))) { ... }
+//
+// GetDeclaredFeatures copies the features the running plugins declare (the
+// ones the loader lists under "features") into buf as UTF-8 text. It returns
+// the full length of the text without the terminating NUL, writes the text
+// NUL-terminated and cut to size, and with a null buf and a size of 0 only
+// measures, so a caller can ask for the length first and allocate. It returns
+// -1 only before the loader has finished starting the plugins. Call it from
+// Tick, not from PluginInit: during startup every plugin is still initialising,
+// so a PluginInit call gets -1. Never call it from a render callback.
+//
+// The text is the same as the file Logs\declared-features.v1.txt, except that
+// the file is a snapshot written once the plugins have started and again after
+// a reload, while the accessor is always live. Plugins that load in the preload
+// stage are not listed. Fields are separated by a tab, rows by a line feed:
+//
+//     format<TAB>1
+//     kind<TAB>declared-features
+//     game_cl<TAB><game CL>
+//     loader<TAB><loader version>
+//     plugin<TAB><name><TAB><version>                         one per running plugin
+//     feature<TAB><plugin><TAB><id><TAB><on|off><TAB><title>  one per declared feature
+//
+// "on" means the feature is on in this running game build (not switched off for
+// it). A plugin name can hold a space, so split a row on tabs only. Titles have
+// tabs and other control characters turned into spaces and are cut to 80 bytes
+// at a UTF-8 character boundary. Rows are sorted by plugin, then id, without
+// regard to case.
+//
+// GetFeatureCatalog copies the plugin catalog, the project's own list of
+// plugins and the features they declare, into buf as UTF-8 text, with the same
+// convention as GetDeclaredFeatures: it returns the full length without the
+// terminating NUL, writes the text NUL-terminated and cut to size (a cut can
+// fall inside a character, so measure first and allocate), and with a null buf
+// and a size of 0 only measures. It returns -1 when the loader holds no
+// verified catalog: nothing has been published or fetched yet, the cached file
+// is missing or failed its check, and always on a server build for now. Call it
+// from Tick, like the other two. It touches no game object and no file, but
+// keep it out of render callbacks all the same.
+//
+// The catalog is published by the project's CI next to the version object map
+// and signed with the same key. The loader checks the signature, fetches it
+// once per launch, keeps the last good copy on disk and refuses an older
+// file, so the text is a snapshot of the last verified file. It can be older
+// than the plugin set that is running, and a feature the catalog lists need
+// not be one a running plugin declares: compare with GetDeclaredFeatures for
+// what is running now. Until a catalog is published the accessor returns -1.
+// An older loader (interface below 80) has no GetFeatureCatalog member, and
+// refuses a plugin that declares 80, so a plugin that gets this far has it.
+//
+// The rows are tab-separated like GetDeclaredFeatures, but the header rows
+// and the <off> field differ (<off> names the builds a feature is off in,
+// where GetDeclaredFeatures says on or off for the running build), so read
+// them with a parser of their own, in this order:
+//
+//     format<TAB>1
+//     seq<TAB><n>                                              the catalog's own number, rising
+//     kind<TAB>plugin-catalog
+//     plugin<TAB><name><TAB><version>                          one per plugin
+//     feature<TAB><plugin><TAB><id><TAB><off><TAB><title>      one per feature
+//
+// <off> is "-" when the feature is on in every game build, "*" when it is off
+// in every build, or the game CLs it is off in (decimal, ascending, separated
+// by commas, no spaces). Split a row on tabs only: a plugin name can hold a
+// space.
+struct IPluginRegistry
+{
+	bool (*GetPluginVersion)(const char* name, char* out, size_t cap);
+	int  (*GetDeclaredFeatures)(char* buf, size_t size);
+	int  (*GetFeatureCatalog)(char* buf, size_t size);    // v80, appended after GetDeclaredFeatures
+};
+
+static_assert(offsetof(IPluginRegistry, GetPluginVersion)    == 0 * sizeof(void*), "v80 layout");
+static_assert(offsetof(IPluginRegistry, GetDeclaredFeatures) == 1 * sizeof(void*), "v80 layout");
+static_assert(offsetof(IPluginRegistry, GetFeatureCatalog)   == 2 * sizeof(void*), "v80 layout");
+static_assert(sizeof(IPluginRegistry)                        == 3 * sizeof(void*), "v80 layout");
+
 struct IPluginHooks
 {
 	IPluginSpawnerHooks*   Spawner;        // v14
@@ -4075,13 +4573,165 @@ struct IPluginHooks
 	IPluginConsole*        Console;         // v63 -- appended at end, do not relocate
 	IPluginGameMenu*       GameMenu;        // v64 -- client only, null on server/generic; appended at end, do not relocate
 	IPluginPak*            Pak;             // v67 -- all builds; appended at end, do not relocate
+	// Raise PLUGIN_NEEDS_INTERFACE to 77 to use Images, 79 for HostRules, 80 for Registry.
+#if PLUGIN_NEEDS_INTERFACE >= 77
 	IPluginImages*         Images;          // v77 -- client only, null on server/generic; appended at end, do not relocate
+#endif
+#if PLUGIN_NEEDS_INTERFACE >= 79
 	IPluginHostRules*      HostRules;       // v79 -- server and client builds, null on generic; absent below v79; appended at end, do not relocate
+#endif
+#if PLUGIN_NEEDS_INTERFACE >= 80
+	IPluginRegistry*       Registry;        // v80 -- every build; absent below v80; appended at end, do not relocate
+#endif
 };
 
 static_assert(offsetof(IPluginHooks, Pak)    == 184, "v67 layout");
+#if PLUGIN_NEEDS_INTERFACE >= 77
 static_assert(offsetof(IPluginHooks, Images) == 192, "v77 starts where v67 ended");
+#endif
+#if PLUGIN_NEEDS_INTERFACE >= 79
 static_assert(offsetof(IPluginHooks, HostRules) == 200, "v79 starts where v77 ended");
+#endif
+#if PLUGIN_NEEDS_INTERFACE >= 80
+static_assert(offsetof(IPluginHooks, Registry)  == 208, "v80 starts where v79 ended");
+#endif
+
+// ---------------------------------------------------------------------------
+// Optional newer members (v80)
+//
+// A plugin that declares its need as N may still use a member added after N when the
+// running loader has it. The member itself is hidden below the need, so the accessor is
+// the only door: it exists only when PLUGIN_OPTIONAL_INTERFACE is at least the member's
+// level, and returns nullptr unless the loader reported that level (PluginHostHas). It
+// reads the slot at the member's frozen offset. Where the member is visible (a level the
+// plugin needs, or the loader's own host build) the offset is checked against it, so a
+// wrong number cannot compile.
+//
+//   PLUGIN_EXPORT_HOST_INFO()                      // once, in one .cpp file
+//   if (IPluginRegistry* reg = PluginOptRegistry(self->hooks)) { ... }   // null on an older loader
+// ---------------------------------------------------------------------------
+constexpr size_t PLUGIN_OPT_OFFSET_IMAGES                 = 192;    // IPluginHooks::Images, v77
+constexpr size_t PLUGIN_OPT_OFFSET_ADD_TEXTURED_TRIANGLES = 2048;   // IModLoaderImGui::DL_AddTexturedTriangles, v78
+constexpr size_t PLUGIN_OPT_OFFSET_HOST_RULES             = 200;    // IPluginHooks::HostRules, v79
+constexpr size_t PLUGIN_OPT_OFFSET_REGISTRY               = 208;    // IPluginHooks::Registry, v80
+constexpr size_t PLUGIN_OPT_OFFSET_SERVER_ADDRESS         = 128;    // IPluginNetworkChannel::GetServerAddress, v80
+constexpr size_t PLUGIN_OPT_OFFSET_HOST_RULES_STATE       = 136;    // IPluginNetworkChannel::GetHostRulesState, v81
+constexpr size_t PLUGIN_OPT_OFFSET_HOST_DENIED            = 144;    // IPluginNetworkChannel::IsDeniedByHost, v82
+constexpr size_t PLUGIN_OPT_OFFSET_SEND_TO_SERVER_PLUGIN  = 152;    // IPluginNetworkChannel::SendPacketToServerPlugin, v83
+constexpr size_t PLUGIN_OPT_OFFSET_SEND_TO_CLIENT_PLUGIN  = 160;    // IPluginNetworkChannel::SendPacketToClientPlugin, v83
+
+#if PLUGIN_NEEDS_INTERFACE >= 77
+static_assert(offsetof(IPluginHooks, Images) == PLUGIN_OPT_OFFSET_IMAGES, "optional offset: Images");
+#endif
+#if PLUGIN_NEEDS_INTERFACE >= 78
+static_assert(offsetof(IModLoaderImGui, DL_AddTexturedTriangles) == PLUGIN_OPT_OFFSET_ADD_TEXTURED_TRIANGLES, "optional offset: DL_AddTexturedTriangles");
+#endif
+#if PLUGIN_NEEDS_INTERFACE >= 79
+static_assert(offsetof(IPluginHooks, HostRules) == PLUGIN_OPT_OFFSET_HOST_RULES, "optional offset: HostRules");
+#endif
+#if PLUGIN_NEEDS_INTERFACE >= 80
+static_assert(offsetof(IPluginHooks, Registry) == PLUGIN_OPT_OFFSET_REGISTRY, "optional offset: Registry");
+static_assert(offsetof(IPluginNetworkChannel, GetServerAddress) == PLUGIN_OPT_OFFSET_SERVER_ADDRESS, "optional offset: GetServerAddress");
+#endif
+#if PLUGIN_NEEDS_INTERFACE >= 81
+static_assert(offsetof(IPluginNetworkChannel, GetHostRulesState) == PLUGIN_OPT_OFFSET_HOST_RULES_STATE, "optional offset: GetHostRulesState");
+#endif
+#if PLUGIN_NEEDS_INTERFACE >= 82
+static_assert(offsetof(IPluginNetworkChannel, IsDeniedByHost) == PLUGIN_OPT_OFFSET_HOST_DENIED, "optional offset: IsDeniedByHost");
+#endif
+#if PLUGIN_NEEDS_INTERFACE >= 83
+static_assert(offsetof(IPluginNetworkChannel, SendPacketToServerPlugin) == PLUGIN_OPT_OFFSET_SEND_TO_SERVER_PLUGIN, "optional offset: SendPacketToServerPlugin");
+static_assert(offsetof(IPluginNetworkChannel, SendPacketToClientPlugin) == PLUGIN_OPT_OFFSET_SEND_TO_CLIENT_PLUGIN, "optional offset: SendPacketToClientPlugin");
+#endif
+
+// The slot of a table at a byte offset, read only after PluginHostHas said the table has it.
+template<class T>
+inline T PluginOptSlot(const void* table, size_t offset)
+{
+	return *reinterpret_cast<const T*>(static_cast<const char*>(table) + offset);
+}
+
+#if PLUGIN_OPTIONAL_INTERFACE >= 77
+// IPluginHooks::Images. Client only, null on server/generic as the member is.
+inline IPluginImages* PluginOptImages(const IPluginHooks* hooks)
+{
+	return (hooks && PluginHostHas(77)) ? PluginOptSlot<IPluginImages*>(hooks, PLUGIN_OPT_OFFSET_IMAGES) : nullptr;
+}
+#endif
+
+#if PLUGIN_OPTIONAL_INTERFACE >= 78
+typedef PluginDrawResult (*PluginAddTexturedTrianglesFunc)(PluginDrawList dl, PluginTextureHandle tex,
+	const PluginDrawVertex* vertices, uint32_t vertex_count,
+	const PluginDrawIndex* indices, uint32_t index_count);
+
+// IModLoaderImGui::DL_AddTexturedTriangles.
+inline PluginAddTexturedTrianglesFunc PluginOptDL_AddTexturedTriangles(const IModLoaderImGui* imgui)
+{
+	return (imgui && PluginHostHas(78)) ? PluginOptSlot<PluginAddTexturedTrianglesFunc>(imgui, PLUGIN_OPT_OFFSET_ADD_TEXTURED_TRIANGLES) : nullptr;
+}
+#endif
+
+#if PLUGIN_OPTIONAL_INTERFACE >= 79
+// IPluginHooks::HostRules. Null on a generic build as the member is.
+inline IPluginHostRules* PluginOptHostRules(const IPluginHooks* hooks)
+{
+	return (hooks && PluginHostHas(79)) ? PluginOptSlot<IPluginHostRules*>(hooks, PLUGIN_OPT_OFFSET_HOST_RULES) : nullptr;
+}
+#endif
+
+#if PLUGIN_OPTIONAL_INTERFACE >= 80
+typedef int (*PluginGetServerAddressFunc)(char* buf, size_t size);
+
+// IPluginHooks::Registry.
+inline IPluginRegistry* PluginOptRegistry(const IPluginHooks* hooks)
+{
+	return (hooks && PluginHostHas(80)) ? PluginOptSlot<IPluginRegistry*>(hooks, PLUGIN_OPT_OFFSET_REGISTRY) : nullptr;
+}
+
+// IPluginNetworkChannel::GetServerAddress.
+inline PluginGetServerAddressFunc PluginOptServerAddress(const IPluginNetworkChannel* network)
+{
+	return (network && PluginHostHas(80)) ? PluginOptSlot<PluginGetServerAddressFunc>(network, PLUGIN_OPT_OFFSET_SERVER_ADDRESS) : nullptr;
+}
+#endif
+
+#if PLUGIN_OPTIONAL_INTERFACE >= 81
+typedef int (*PluginGetHostRulesStateFunc)();
+
+// IPluginNetworkChannel::GetHostRulesState.
+inline PluginGetHostRulesStateFunc PluginOptHostRulesState(const IPluginNetworkChannel* network)
+{
+	return (network && PluginHostHas(81)) ? PluginOptSlot<PluginGetHostRulesStateFunc>(network, PLUGIN_OPT_OFFSET_HOST_RULES_STATE) : nullptr;
+}
+#endif
+
+#if PLUGIN_OPTIONAL_INTERFACE >= 82
+typedef int (*PluginIsDeniedByHostFunc)(const IPluginSelf* self);
+
+// IPluginNetworkChannel::IsDeniedByHost. Null on an older loader: take it as "not turned off".
+inline PluginIsDeniedByHostFunc PluginOptHostDenied(const IPluginNetworkChannel* network)
+{
+	return (network && PluginHostHas(82)) ? PluginOptSlot<PluginIsDeniedByHostFunc>(network, PLUGIN_OPT_OFFSET_HOST_DENIED) : nullptr;
+}
+#endif
+
+#if PLUGIN_OPTIONAL_INTERFACE >= 83
+typedef int (*PluginSendToServerPluginFunc)(const IPluginSelf* self, const char* targetPlugin,
+	const char* typeTag, const uint8_t* data, size_t size);
+typedef int (*PluginSendToClientPluginFunc)(void* playerController, const IPluginSelf* self, const char* targetPlugin,
+	const char* typeTag, const uint8_t* data, size_t size);
+
+// IPluginNetworkChannel::SendPacketToServerPlugin and SendPacketToClientPlugin. Null on an older loader.
+inline PluginSendToServerPluginFunc PluginOptSendToServerPlugin(const IPluginNetworkChannel* network)
+{
+	return (network && PluginHostHas(83)) ? PluginOptSlot<PluginSendToServerPluginFunc>(network, PLUGIN_OPT_OFFSET_SEND_TO_SERVER_PLUGIN) : nullptr;
+}
+
+inline PluginSendToClientPluginFunc PluginOptSendToClientPlugin(const IPluginNetworkChannel* network)
+{
+	return (network && PluginHostHas(83)) ? PluginOptSlot<PluginSendToClientPluginFunc>(network, PLUGIN_OPT_OFFSET_SEND_TO_CLIENT_PLUGIN) : nullptr;
+}
+#endif
 
 // ---------------------------------------------------------------------------
 // Plugin build target
@@ -4118,6 +4768,47 @@ enum PluginMapFlags : uint32_t
     // Game-SDK globals through GetSdkGlobals. Only such a plugin may run on a
     // game build other than gameBuiltCL.
     PLUGIN_MAP_MIGRATED = 1u << 0,
+
+    // v83. "I handle being turned off as a whole by the joined server"
+    // (IsDeniedByHost reads 1). Setting it promises that for as long as that
+    // lasts, nothing the plugin's hooks do changes the game: each detour only
+    // calls its original and hands back the result (or its effect sits behind
+    // a feature that is now off, or a per-call IsDeniedByHost check), what was
+    // already applied is undone, and it all comes back on an allow. The loader
+    // then leaves the plugin's hooks running. While the plugin is turned off as
+    // a whole, the loader also turns every feature it declared off, so
+    // Feature::On() reads false: a plugin that gates each detour and tick change
+    // on its features needs no separate read of IsDeniedByHost.
+    //
+    // Without it, for as long as the plugin is turned off as a whole, the
+    // loader takes these out of the call path:
+    //   - detours installed with Hooks->Install. A call runs the next live
+    //     detour on that function, or the original game function when there is
+    //     none, and so does a cut detour's own call to its original;
+    //   - IPluginDelegateHook::Hook callbacks, which are not called.
+    // Declaring features does not exempt a plugin. The loader switches both
+    // ways on the game thread, and Hooks->Remove works as always. A call
+    // already inside a detour on another thread finishes it, so the switch is
+    // not instant for that call. A detour installed after the loader has marked
+    // the plugin turned off starts cut. Two kinds can run until later: for a
+    // plugin loaded off the game thread while joined, the mark waits for the
+    // game thread, so its detours run until then; and a detour installed from
+    // DllMain, before the loader tracks the plugin, goes in live and is cut
+    // only when the loader next switches hooks. On a reload that is marked as
+    // soon as it is tracked, that waits for another change in what is turned
+    // off.
+    //
+    // Loader events, world end among them, keep firing, and IsDeniedByHost
+    // lists what else changes. Not touched either way: byte patches, direct
+    // writes to the game, vtable swaps and any hook made without the loader,
+    // the plugin's own threads, and ticks. A preload plugin's hooks are not
+    // cut. So set the bit, and keep the promise, when the plugin cannot have
+    // its detours skipped: detours that work as a pair, or a patch that is
+    // only right while a detour runs.
+    //
+    // A loader that does not know the bit ignores it and never cuts hooks. It
+    // is read from interface 72 on and needs no higher declared need.
+    PLUGIN_HANDLES_HOST_DENY = 1u << 12,
 };
 
 // v73. When a plugin may be loaded, or unloaded, while the game runs. Stored
@@ -4135,6 +4826,9 @@ enum PluginMapFlags : uint32_t
 //
 // A reload is an unload followed by a load, so it needs both to allow it.
 // Game shutdown unloads every plugin whatever these say.
+// Raise PLUGIN_NEEDS_INTERFACE to 73 to use PluginReload and the two setting helpers:
+// the loader reads the bits only from a plugin that declares 73 or later.
+#if PLUGIN_NEEDS_INTERFACE >= 73
 enum class PluginReload : uint32_t
 {
     ANYTIME = 0,
@@ -4151,6 +4845,7 @@ constexpr uint32_t PLUGIN_RELOAD_MASK         = 3;
 //                                       | PluginUnloadSetting(PluginReload::MENU);
 constexpr uint32_t PluginLoadSetting(PluginReload when)   { return static_cast<uint32_t>(when) << PLUGIN_RELOAD_LOAD_SHIFT; }
 constexpr uint32_t PluginUnloadSetting(PluginReload when) { return static_cast<uint32_t>(when) << PLUGIN_RELOAD_UNLOAD_SHIFT; }
+#endif
 
 struct PluginInfo
 {

@@ -142,7 +142,7 @@ AnyFolder\
   StarRupture-Plugin-<Name>\
 ```
 
-`--recursive` also fetches the Game-SDK headers (`StarRupture SDK`) that live inside the Plugin SDK. A plugin that has its own `StarRupture SDK` submodule uses that one instead. The reusable release workflow (`plugin-release.yml`) uses the Game-SDK commit that the Plugin SDK it checks out pins (see [Your game build](#your-game-build-plugin_game_built_cl)). To point the build somewhere else, pass the paths on the command line; they win over the defaults:
+`--recursive` also fetches the Game-SDK headers (`StarRupture SDK`) that live inside the Plugin SDK. A plugin that has its own `StarRupture SDK` submodule uses that one instead. The reusable release workflow (`plugin-release.yml`) takes the Plugin SDK from its own commit (the tag in `uses:`) unless you set `sdk_ref`, and uses the Game-SDK commit that checkout pins (see [Your game build](#your-game-build-plugin_game_built_cl)). To point the build somewhere else, pass the paths on the command line; they win over the defaults:
 
 ```
 msbuild /p:Configuration="Client Release" /p:Platform=x64 ^
@@ -175,7 +175,7 @@ static PluginInfo s_pluginInfo = {
     "1.0.0",
     "Your Name",
     "What this plugin does",
-    PLUGIN_INTERFACE_VERSION,
+    PLUGIN_DECLARED_INTERFACE,
     PLUGIN_TARGET_SERVER  // or PLUGIN_TARGET_CLIENT -- required since v33
 };
 
@@ -254,7 +254,9 @@ A v70 loader refuses a v71 plugin. A v71 loader built before these two types wer
 Mod loader scans Plugins/ directory
     --> loads MyPlugin.dll
     --> calls GetPluginInfo()    -- reads name, version, interfaceVersion
-    --> version check: must be in [PLUGIN_INTERFACE_VERSION_MIN, MAX]
+    --> version check: the declared level must not be above the loader's own maximum
+    --> calls PluginSetHostInfo(info)   -- OPTIONAL export (v80, PLUGIN_EXPORT_HOST_INFO()):
+                                           the loader's own interface level, for the PluginOpt accessors
     --> calls OnPluginLoadHooks(self, scanner)   -- OPTIONAL export, the only place a
                                                    plugin may pattern scan (v62+).
         -- resolve every AOB you depend on
@@ -317,7 +319,7 @@ Hosted at the URL stored in the sidecar, fetched fresh on every boot:
 |-------|-------------|
 | `plugin_name` | Display name used in log messages |
 | `version` | Version string compared against `update_state.ini` to decide whether to download |
-| `interface_version_min` | The interface version this build reports (`PLUGIN_INTERFACE_VERSION`). A loader whose maximum is lower could not load this build, so it skips the update and keeps the copy that works |
+| `interface_version_min` | The interface level the plugin needs: its `PLUGIN_NEEDS_INTERFACE`, or the SDK baseline (75) for a converted plugin that sets none, or the header's `PLUGIN_INTERFACE_VERSION` for a plugin not yet converted. A loader whose maximum is lower could not load this build, so it skips the update and keeps the copy that works |
 | `interface_version_max` | Highest interface version this build supports |
 | `download_url` | Direct URL to the DLL to download if an update is needed |
 
@@ -831,7 +833,7 @@ the plugin migrated so it may run on a build it was not compiled for.
    ```cpp
    static PluginInfo s_pluginInfo = {
        "MyPlugin", "1.0.0", "Your Name", "What this plugin does",
-       PLUGIN_INTERFACE_VERSION, PLUGIN_TARGET_CLIENT,
+       PLUGIN_DECLARED_INTERFACE, PLUGIN_TARGET_CLIENT,
        PLUGIN_GAME_BUILT_CL, PLUGIN_MAP_MIGRATED
    };
 
@@ -1317,7 +1319,7 @@ static PluginInfo s_pluginInfo = {
     "1.0.0",
     "Your Name",
     "What this plugin does",
-    PLUGIN_INTERFACE_VERSION,
+    PLUGIN_DECLARED_INTERFACE,
     PLUGIN_TARGET_CLIENT,
     PLUGIN_GAME_BUILT_CL,   // the game build your Game-SDK was generated for
     PLUGIN_MAP_MIGRATED     // only a migrated plugin may run on another game build
@@ -1346,6 +1348,70 @@ compiled for (`PLUGIN_GAME_BUILT_CL`), not the loader's. On any other build it l
 only if it is interface v72 or later, sets `PLUGIN_MAP_MIGRATED` and calls `GetSdkGlobals` in
 `PluginInit`; otherwise it is listed as **Incompatible**. The rule, with the cases for a plugin before
 v72 and for a tail that names no build, is in [Admission](https://github.com/AlienXAXS/StarRupture-ModLoader/blob/main/VersionMap.md#admission).
+
+#### When a server turns your plugin off
+
+A server you join can turn a client plugin off as a whole (`IsDeniedByHost` reads 1). From interface
+83, while that lasts, the loader skips the plugin's function hooks (`Hooks->Install`) and does not
+call its `IPluginDelegateHook::Hook` callbacks. A call goes to the next hook on that function that is
+not skipped, or to the game's function if there is none. The same happens when your own detour calls
+its original. Preload hooks are never skipped. Declaring features does not change any of this. A call
+already inside your detour on another thread finishes it.
+
+By default you need to do nothing. Set `PLUGIN_HANDLES_HOST_DENY` in `PluginInfo::mapFlags` only
+when your hooks cannot be skipped, for example two hooks that work as a pair, or a patch that is only
+right while a detour runs. With the flag your hooks keep running, and you promise that while the
+plugin is turned off nothing they do changes the game:
+
+- every hook checks the plugin's own state: its feature is off, or `IsDeniedByHost` reads 1. It then
+  only calls the original and returns its result;
+- what the plugin had already changed is undone, and comes back when the server allows it again.
+
+While the plugin is turned off as a whole, the loader also turns every feature it declared off, so `Feature::On()` reads false. A plugin that gates each detour and tick change on its features needs no separate read of `IsDeniedByHost`.
+
+The skip covers only those hooks. Byte patches (`Patch`, `Nop`), direct memory writes, vtable swaps,
+hooks made without the loader, your own threads and ticks are all left alone, so undo or stop them
+yourself. Ticks and loader events keep firing, which gives you the place to do it.
+
+Because your ticks keep running while your hooks are skipped, hooks that work in pairs (begin and
+end, allocate and free, lock and unlock), or a hook that clears something a later tick uses, can
+leave your plugin broken. If you have such hooks, set the flag and check your own feature state
+inside each hook.
+
+After the server allows the plugin again (or you leave), your hooks may have missed calls. If you
+keep state from calls, such as a matched begin and end, read it again or reset it.
+
+A loader older than 83 ignores the flag and never skips hooks. The flag needs no higher declared
+interface.
+
+Example: a plugin whose damage hook must keep running. It reads the deny state through the accessor
+(see the README, "A newer member only when the loader has it"), so it needs
+`PLUGIN_OPTIONAL_INTERFACE` 82 or higher.
+
+```cpp
+PLUGIN_EXPORT_HOST_INFO()
+
+static PluginInfo s_pluginInfo = {
+    "MyPlugin", "1.0.0", "Your Name", "What this plugin does",
+    PLUGIN_DECLARED_INTERFACE, PLUGIN_TARGET_CLIENT,
+    PLUGIN_GAME_BUILT_CL,
+    PLUGIN_MAP_MIGRATED | PLUGIN_HANDLES_HOST_DENY
+};
+
+static bool TurnedOffByServer()
+{
+    auto isDenied = PluginOptHostDenied(g_self->hooks->Network);
+    return isDenied && isDenied(g_self) == 1;   // safe from any thread
+}
+
+static float MyDamageDetour(void* target, float amount)
+{
+    if (TurnedOffByServer())
+        return g_originalDamage(target, amount);       // change nothing
+
+    return g_originalDamage(target, amount * 2.0f);
+}
+```
 
 #### The function table
 
@@ -1847,7 +1913,7 @@ static void DrawTitleBarButtons(IModLoaderImGui* imgui) {
 static PluginPanelDesc desc = { "My Plugin", "My Plugin Panel", &RenderMyPanel, &DrawTitleBarButtons };
 ```
 
-The loader reads `titleBarFn` only from a plugin that declares interface 75 or later, so a plugin built before leaves the field out and is never read past its end. A v74 loader refuses a v75 plugin.
+The loader reads `titleBarFn` only from a plugin that declares interface 75 or later, so a plugin built before leaves the field out and is never read past its end. The header hides `titleBarFn` while `PLUGIN_NEEDS_INTERFACE` is below 75, so a plugin that sets it must declare 75. A v74 loader refuses a v75 plugin.
 
 **Widgets** are always-on ImGui windows rendered every frame regardless of whether the modloader window is open:
 
@@ -2235,7 +2301,57 @@ if (g_self->hooks->Network) {
 }
 ```
 
-Packets are routed by plugin name (from `self->name`) and type tag, so different plugins cannot accidentally receive each other's packets.
+Packets are routed by plugin name (from `self->name`) and type tag, so a plugin's packets reach its own copies on the other side, and another plugin gets them only when it is the named target (see below).
+
+#### Sending to another plugin (interface 83)
+
+The sends above reach your own plugin on the other side. Two more name the plugin the message is for, so a client-only plugin can talk to a server plugin with a different name.
+
+| Accessor | Call it on | Reaches |
+|---|---|---|
+| `PluginOptSendToServerPlugin(network)` | the client | a plugin on the server |
+| `PluginOptSendToClientPlugin(network)` | the server (or host) | a plugin on one player's client |
+
+Each returns `nullptr` on an older ModLoader, so turn the feature off then. To use them and still load on older loaders, set `PLUGIN_OPTIONAL_INTERFACE=83` in your project, add `PLUGIN_EXPORT_HOST_INFO()` to one source file, and reach them only through the accessors.
+
+```cpp
+void AskOtherPlugin(const char* text)   // client, from your Tick
+{
+    auto send = PluginOptSendToServerPlugin(g_self->hooks->Network);
+    if (!send) return;                  // this ModLoader is too old
+
+    const int result = send(g_self, "OtherPlugin", "myplugin.ask",
+                            reinterpret_cast<const uint8_t*>(text), strlen(text));
+    if (result == -1)
+        g_self->logger->Info(g_self, "The server does not have OtherPlugin.");
+}
+```
+
+The receiver changes nothing: it registers a handler as usual, and the handler's plugin name is its own. The loader does not say which plugin sent the message, so put that in the data if the receiver needs it. Treat what arrives as untrusted. To reply, send to the first plugin by name with the other accessor.
+
+| Result | Meaning |
+|---|---|
+| `1` | Queued. It does not say the other plugin handled it. |
+| `0` | Not ready: no connection, the server or that player's client has not finished reporting, or the send failed. Try again later. The listen host's own controller has no connection, so it always gives `0`. |
+| `-1` | The other side's plugin list does not have that plugin. |
+| `-2` | Bad arguments (see below), including a null player controller. |
+| `-3` | Called on the wrong side. |
+
+The target name and the tag are 1 to 256 bytes with no control characters. A target name also cannot hold `:` or start with `$`. The data is at most 65536 bytes and may be empty (`data` can then be null; the handler gets size 0). Keep messages under about 1400 bytes where you can. Call these from the same place you call the other sends, such as your Tick.
+
+The sender's version is not checked, so put your own protocol version in the data. One check can still drop a message after a `1`: if the client also has a plugin with the target's name, at a version the ModLoader does not pair with the server's copy, the server drops what that client sends it.
+
+The lists behind `-1` can briefly be out of date. From v83 a server sends its list again about a second after its plugins change (a reload, a late load or an unload). An older server sends its list only when the client reports, so there a plugin it loaded later gives `-1` until then (a rejoin does that). A very long plugin list can be cut short, and a plugin left out of it gives `-1`. A server on an older ModLoader may send no list, and then the call returns `1`.
+
+
+**Optional: `GetPluginWireInfo`.** Packets only flow between copies of a plugin that have the same version string. If you release a new version whose packet layout did not change, export `GetPluginWireInfo` so the older copy keeps receiving your data. Without it, versions must match exactly. Example: version 0.12.0 has the same layout as 0.11.0, so it lists 0.11.0:
+
+```cpp
+static const PluginWireInfo kWire = { kSchemaVersion, "0.11.0" };
+extern "C" __declspec(dllexport) const PluginWireInfo* GetPluginWireInfo() { return &kWire; }
+```
+
+`wireId` is a number you raise whenever the layout changes. `acceptVersions` is a `;`-separated list of exact version strings with the same layout. The header comment above `PluginWireInfo` has the full rules.
 
 ---
 
@@ -2401,7 +2517,7 @@ g_icons.Shutdown();
 
 The image library is the loader's one place for game images. It reads an image the first time it is drawn, keeps a small copy for the session and gives copies up only when its memory cap is reached. It replaces the item icon helper above for new plugins: use `include/plugin_images.h` and `hooks->Images` instead of `item_icons.h`. The library is client only. Include `plugin_images.h` after `plugin_interface.h`.
 
-**Loader requirement.** `hooks->Images` exists only in a loader release that has the image library (interface v77, loader 1.24.0 or newer); it is null on a server or generic build. A plugin built against a header that has the table needs such a loader, and an older loader refuses it. A plugin built against a header without the table still compiles the same `PluginImages::Image` call: it reserves the space and draws nothing. `PluginImages::Image` calls `GetSized`, the last entry of the table, and a plugin cannot ask the loader which interface number it has, so the helper cannot tell a shorter table from the full one. Declare 77 when using the image library without v78 features; current headers default to 78. A plugin may deliberately declare 75 only when it uses neither v77 image-library nor v78 triangle functionality and needs compatibility with loaders that support at most v75. Older loaders reject plugins declaring a version above their maximum. Check `hooks->Images` before you call the table yourself.
+**Loader requirement.** `hooks->Images` exists only in a loader release that has the image library (interface v77, loader 1.24.0 or newer); it is null on a server or generic build. A plugin built against a header that has the table needs such a loader, and an older loader refuses it. A plugin built against a header without the table still compiles the same `PluginImages::Image` call: it reserves the space and draws nothing. `PluginImages::Image` calls `GetSized`, the last entry of the table. Declare 77 when using the image library: set `PLUGIN_NEEDS_INTERFACE=77` in the project (the default is 75, which hides `hooks->Images`). A plugin may deliberately declare 75 only when it uses neither v77 image-library nor v78 triangle functionality and needs compatibility with loaders that support at most v75, or when it asks for 77 as an optional level (`PLUGIN_OPTIONAL_INTERFACE=77` with `PLUGIN_EXPORT_HOST_INFO()`, see the README): `PluginImages::Image` then takes the table from `PluginOptImages`, which is non-null only on a loader that reported level 77 (ModLoader 1.28.0 and later), and reserves the space on any other. Older loaders reject plugins declaring a version above their maximum. Check `hooks->Images` before you call the table yourself.
 
 1. Get an id once and keep it. The same name or path always gives the same id.
 2. In the render callback, call `PluginImages::Image` with that id and a size.
@@ -3257,7 +3373,7 @@ down. Full guide: `PakLoading.md` in the mod loader repository.
 
 ## Interface Version Changelog
 
-The loader accepts plugins whose `interfaceVersion` is in `[PLUGIN_INTERFACE_VERSION_MIN, PLUGIN_INTERFACE_VERSION_MAX]`. All interface structs are append-only so older plugins still load without recompilation as long as they are within the supported range.
+The loader refuses a plugin only when its declared `interfaceVersion` is above the loader's own `PLUGIN_INTERFACE_VERSION_MAX` (`PLUGIN_INTERFACE_VERSION_MIN` is not enforced). A plugin declares the lowest level it uses (see "Interface versioning" in the SDK README), so one built on a newer SDK still loads on older loaders. All interface structs are append-only, so older plugins still load without recompilation.
 
 | Version | MIN bumped? | Changes |
 |---------|-------------|---------|
@@ -3329,10 +3445,15 @@ The loader accepts plugins whose `interfaceVersion` is in `[PLUGIN_INTERFACE_VER
 | v75     | no          | **Panel title-bar buttons and collapse, and mouse over the game's menus.** `PluginPanelDesc` gained `titleBarFn` (appended at the end), an optional callback run inside the title bar the loader draws for the panel. `IPluginUIEvents` gained `IsPanelCollapsed` and `SetPanelCollapsed` (appended at the bottom). Added `PluginWindowFlags_MenuMouseWhereUncovered`, a loader-only widget flag that takes the mouse only where no widget of the game's menu is under the cursor. See [hooks->UI](#hooks-ui). The loader reads `titleBarFn` only from a plugin that declares 75 or later; a v74 loader refuses a v75 plugin. MIN remains 70. |
 | v77     | no          | **Image library (loader 1.24.0 or newer).** `IPluginHooks` gained `Images` (`IPluginImages`, client only, null on server/generic), appended at the end: `Item`, `Path`, `FromTexture`, `Get`, `State`, `UseSets`, `Canonical` and `GetSized`, which returns a copy of an image made for the exact pixel size you draw it at. `include/plugin_images.h` draws images through it. See [Drawing library images](#drawing-library-images-plugin_imagesh). Plugins using these features must declare 77 or later; a loader older than the declared interface rejects the plugin. MIN remains 70. |
 | v78     | no          | **Bulk textured triangles (ModLoader 1.25.0 or newer).** Appended `DL_AddTexturedTriangles` and its `PluginDrawVertex`, `PluginDrawIndex` and `PluginDrawResult` types to `IModLoaderImGui` without changing the existing table prefix. See the direct draw list section above for its batch, texture, buffer and callback requirements. Plugins declaring 78 are rejected by older loaders, including 1.24.0. Plugins not using v78 features may deliberately declare 77 (including for image-library use) or 75 (when they use neither v77 nor v78 features). MIN remains 70. |
+| v79     | no          | **Host rules (ModLoader 1.27.0 or newer).** `IPluginHooks` gained `HostRules` (`IPluginHostRules`), appended after `Images`: a server plugin decides, player by player, which mod features a client may use. Below 79 the pointer does not exist, so a plugin that uses it declares 79. MIN remains 70. |
+| v80     | no          | **Registry, server address, and the optional host-info export (ModLoader 1.28.0 or newer).** `IPluginHooks` gained `Registry` (`IPluginRegistry`: `GetPluginVersion`, `GetDeclaredFeatures`, `GetFeatureCatalog`) after `HostRules`, and `IPluginNetworkChannel` gained `GetServerAddress` after `UnregisterServerReadyCallback`. A new optional export, `PluginSetHostInfo` (`PLUGIN_EXPORT_HOST_INFO()`), lets the loader tell a plugin its own level; with `PLUGIN_OPTIONAL_INTERFACE` and the `PluginOpt...` accessors a plugin that declares a lower need can use these members when the loader has them. See the README, "A newer member only when the loader has it". MIN remains 70. |
+| v81     | no          | **Host rules state.** `IPluginNetworkChannel::GetHostRulesState`, appended after `GetServerAddress`: whether the joined server's rule set is in effect on the plugins' feature flags. Reach it with `PluginOptHostRulesState`. |
+| v82     | no          | **Denied by the host.** `IPluginNetworkChannel::IsDeniedByHost`, appended after `GetHostRulesState`: whether the joined server has turned this plugin off as a whole. Reach it with `PluginOptHostDenied`. |
+| v83     | no          | **Sends that name their target plugin, and a hook flag (ModLoader 1.28.0 or newer).** `SendPacketToServerPlugin` and `SendPacketToClientPlugin`, appended to `IPluginNetworkChannel`; reach them with `PluginOptSendToServerPlugin` and `PluginOptSendToClientPlugin`. Also the `PluginInfo::mapFlags` bit `PLUGIN_HANDLES_HOST_DENY`: while a server has a plugin turned off as a whole, the loader skips its hooks unless it sets the bit. See [When a server turns your plugin off](#when-a-server-turns-your-plugin-off). |
 
-The current `PLUGIN_INTERFACE_VERSION_MIN` is **70** and `PLUGIN_INTERFACE_VERSION_MAX` is **78** (see `plugin_interface.h` for the authoritative value and full per-version changelog comments).
+The current `PLUGIN_INTERFACE_VERSION_MIN` is **70** and `PLUGIN_INTERFACE_VERSION_MAX` is **83** (see `plugin_interface.h` for the authoritative value and full per-version changelog comments).
 
-A plugin built against these headers declares **78** by default (`PLUGIN_INTERFACE_VERSION`). ModLoader 1.25.0 or newer is required for v78; older loaders reject a plugin declaring 78. A plugin using the v77 image library may declare 77, which requires loader 1.24.0 or newer. A plugin using neither v77 nor v78 functionality may deliberately declare 75 for compatibility with loaders supporting versions 70 through 75. MIN remains 70.
+A plugin declares **`PLUGIN_DECLARED_INTERFACE`**, which is the level set by `PLUGIN_NEEDS_INTERFACE` in its project (75 when unset). The header hides every member above that level, so the compiler tells you when a member needs a newer ModLoader: ModLoader 1.24.0 or newer for 77 (image library), 1.25.0 for 78, 1.27.0 for 79; older loaders reject a plugin declaring more than their own maximum. A plugin that uses nothing above 75 loads on ModLoader 1.23.0 and later.
 
 ---
 
@@ -3341,7 +3462,7 @@ A plugin built against these headers declares **78** by default (`PLUGIN_INTERFA
 ### Plugin Not Loading
 
 - Verify the DLL is in `Plugins/` and exports all three functions (`GetPluginInfo`, `PluginInit`, `PluginShutdown`).
-- Check that `interfaceVersion` in `PluginInfo` is within `[MIN, MAX]`. Use the `PLUGIN_INTERFACE_VERSION` macro.
+- Check that `interfaceVersion` in `PluginInfo` is `PLUGIN_DECLARED_INTERFACE` and not above the loader's maximum. A loader older than the declared level refuses the plugin and logs "Plugin interface version N is newer than this loader supports".
 - Check `Plugins/logs/modloader.log` for initialization errors.
 - Ensure the DLL was built for the matching configuration (client/server).
 
