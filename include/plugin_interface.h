@@ -4775,7 +4775,10 @@ enum PluginMapFlags : uint32_t
     // calls its original and hands back the result (or its effect sits behind
     // a feature that is now off, or a per-call IsDeniedByHost check), what was
     // already applied is undone, and it all comes back on an allow. The loader
-    // then leaves the plugin's hooks running.
+    // then leaves the plugin's hooks running. While the plugin is turned off as
+    // a whole, the loader also turns every feature it declared off, so
+    // Feature::On() reads false: a plugin that gates each detour and tick change
+    // on its features needs no separate read of IsDeniedByHost.
     //
     // Without it, for as long as the plugin is turned off as a whole, the
     // loader takes these out of the call path:
