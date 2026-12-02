@@ -383,7 +383,7 @@ ManifestUrl=       ; override the compiled-in central manifest URL (optional)
 
 To opt into auto-updates for your plugin:
 
-1. Use the reusable workflow: add `.github/workflows/release.yml` to your plugin repo that calls `AlienXAXS/StarRupture-Plugin-SDK/.github/workflows/plugin-release.yml` pinned to an SDK release tag (copy `templates/release.yml`). Tick `dry_run` to build and package without publishing.
+1. Use the reusable workflow: add `.github/workflows/release.yml` to your plugin repo that calls `StarRupture-ModLoader/StarRupture-Plugin-SDK/.github/workflows/plugin-release.yml` pinned to an SDK release tag (copy `templates/release.yml`). Tick `dry_run` to build and package without publishing.
 2. The workflow generates and publishes the manifest and sidecar automatically — no manual steps.
 3. Tell users to install from the ZIP. The sidecar inside it wires up future updates automatically.
 
