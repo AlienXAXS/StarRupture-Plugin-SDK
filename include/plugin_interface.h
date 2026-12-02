@@ -1014,8 +1014,10 @@
 // v83 (2026-11-26): Adds IPluginNetworkChannel::SendPacketToServerPlugin and
 //      SendPacketToClientPlugin, appended after IsDeniedByHost: a send addressed
 //      to a named plugin on the other side, for two plugins that work together.
-//      Receiving is unchanged. Optional use needs no higher declared need: ask
-//      through PluginOptSendToServerPlugin and PluginOptSendToClientPlugin.
+//      A receiver registers as before, and its handler
+//      can now also get packets from other plugins that name it. Optional use
+//      needs no higher declared need: ask through PluginOptSendToServerPlugin
+//      and PluginOptSendToClientPlugin.
 //      Also adds the PluginMapFlags bit PLUGIN_HANDLES_HOST_DENY. While a server
 //      has a plugin turned off as a whole, the loader takes its hooks out of the
 //      call path unless the plugin sets that bit: see the notes at the bit. No
@@ -3281,8 +3283,8 @@ struct IPluginNetworkChannel
 	// plain sends make, with targetPlugin where your own name would be, so it
 	// reaches the handler the target registered itself for typeTag
 	// (RegisterServerMessageHandler or RegisterMessageHandler); its pluginName
-	// argument is the target's own name. The receiver is not told who sent it:
-	// if that matters, say so in the payload, and treat it as unproven.
+	// argument is the target's own name. The receiver is not told which plugin
+	// sent it: if that matters, say so in the payload, and treat it as unproven.
 	//
 	// SendPacketToServerPlugin is the client side, SendPacketToClientPlugin the
 	// authority side (dedicated server or listen host). Both return:
