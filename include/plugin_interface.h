@@ -1014,10 +1014,8 @@
 // v83 (2026-11-26): Adds IPluginNetworkChannel::SendPacketToServerPlugin and
 //      SendPacketToClientPlugin, appended after IsDeniedByHost: a send addressed
 //      to a named plugin on the other side, for two plugins that work together.
-//      A receiver registers as before, and its handler
-//      can now also get packets from other plugins that name it. Optional use
-//      needs no higher declared need: ask through PluginOptSendToServerPlugin
-//      and PluginOptSendToClientPlugin.
+//      Receiving is unchanged. Optional use needs no higher declared need: ask
+//      through PluginOptSendToServerPlugin and PluginOptSendToClientPlugin.
 //      Also adds the PluginMapFlags bit PLUGIN_HANDLES_HOST_DENY. While a server
 //      has a plugin turned off as a whole, the loader takes its hooks out of the
 //      call path unless the plugin sets that bit: see the notes at the bit. No
@@ -3283,8 +3281,8 @@ struct IPluginNetworkChannel
 	// plain sends make, with targetPlugin where your own name would be, so it
 	// reaches the handler the target registered itself for typeTag
 	// (RegisterServerMessageHandler or RegisterMessageHandler); its pluginName
-	// argument is the target's own name. The receiver is not told which plugin
-	// sent it: if that matters, say so in the payload, and treat it as unproven.
+	// argument is the target's own name. The receiver is not told who sent it:
+	// if that matters, say so in the payload, and treat it as unproven.
 	//
 	// SendPacketToServerPlugin is the client side, SendPacketToClientPlugin the
 	// authority side (dedicated server or listen host). Both return:
@@ -3294,8 +3292,8 @@ struct IPluginNetworkChannel
 	//      has no connection (the listen host's own controller has none). Also
 	//      returned when the send itself fails.
 	//  -1  the other side does not have targetPlugin loaded. To the server this
-	//      is known only from a list the server sends after you join; until it
-	//      arrives, or from an older server, the packet goes out and returns 1.
+	//      is known only from a list the server sends after you join; from an
+	//      older server, whose ack has no list, the packet goes out and returns 1.
 	//      From v83 a server sends its list again about a second after its
 	//      plugins change; an older one sends it only when you report, so a
 	//      plugin it loads later returns -1 until then. A very long list can be
@@ -4775,10 +4773,7 @@ enum PluginMapFlags : uint32_t
     // calls its original and hands back the result (or its effect sits behind
     // a feature that is now off, or a per-call IsDeniedByHost check), what was
     // already applied is undone, and it all comes back on an allow. The loader
-    // then leaves the plugin's hooks running. While the plugin is turned off as
-    // a whole, the loader also turns every feature it declared off, so
-    // Feature::On() reads false: a plugin that gates each detour and tick change
-    // on its features needs no separate read of IsDeniedByHost.
+    // then leaves the plugin's hooks running.
     //
     // Without it, for as long as the plugin is turned off as a whole, the
     // loader takes these out of the call path:
