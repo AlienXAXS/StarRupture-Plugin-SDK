@@ -1367,6 +1367,8 @@ plugin is turned off nothing they do changes the game:
   only calls the original and returns its result;
 - what the plugin had already changed is undone, and comes back when the server allows it again.
 
+While the plugin is turned off as a whole, the loader also turns every feature it declared off, so `Feature::On()` reads false. A plugin that gates each detour and tick change on its features needs no separate read of `IsDeniedByHost`.
+
 The skip covers only those hooks. Byte patches (`Patch`, `Nop`), direct memory writes, vtable swaps,
 hooks made without the loader, your own threads and ticks are all left alone, so undo or stop them
 yourself. Ticks and loader events keep firing, which gives you the place to do it.
@@ -2299,7 +2301,7 @@ if (g_self->hooks->Network) {
 }
 ```
 
-Packets are routed by plugin name (from `self->name`) and type tag, so different plugins cannot accidentally receive each other's packets.
+Packets are routed by plugin name (from `self->name`) and type tag, so a plugin's packets reach its own copies on the other side, and another plugin gets them only when it is the named target (see below).
 
 #### Sending to another plugin (interface 83)
 
@@ -2330,7 +2332,7 @@ The receiver changes nothing: it registers a handler as usual, and the handler's
 | Result | Meaning |
 |---|---|
 | `1` | Queued. It does not say the other plugin handled it. |
-| `0` | Not ready: no connection, the server or that player's client has not finished reporting, or the send failed. Try again later. |
+| `0` | Not ready: no connection, the server or that player's client has not finished reporting, or the send failed. Try again later. The listen host's own controller has no connection, so it always gives `0`. |
 | `-1` | The other side's plugin list does not have that plugin. |
 | `-2` | Bad arguments (see below), including a null player controller. |
 | `-3` | Called on the wrong side. |
@@ -3447,7 +3449,7 @@ The loader refuses a plugin only when its declared `interfaceVersion` is above t
 | v80     | no          | **Registry, server address, and the optional host-info export (ModLoader 1.28.0 or newer).** `IPluginHooks` gained `Registry` (`IPluginRegistry`: `GetPluginVersion`, `GetDeclaredFeatures`, `GetFeatureCatalog`) after `HostRules`, and `IPluginNetworkChannel` gained `GetServerAddress` after `UnregisterServerReadyCallback`. A new optional export, `PluginSetHostInfo` (`PLUGIN_EXPORT_HOST_INFO()`), lets the loader tell a plugin its own level; with `PLUGIN_OPTIONAL_INTERFACE` and the `PluginOpt...` accessors a plugin that declares a lower need can use these members when the loader has them. See the README, "A newer member only when the loader has it". MIN remains 70. |
 | v81     | no          | **Host rules state.** `IPluginNetworkChannel::GetHostRulesState`, appended after `GetServerAddress`: whether the joined server's rule set is in effect on the plugins' feature flags. Reach it with `PluginOptHostRulesState`. |
 | v82     | no          | **Denied by the host.** `IPluginNetworkChannel::IsDeniedByHost`, appended after `GetHostRulesState`: whether the joined server has turned this plugin off as a whole. Reach it with `PluginOptHostDenied`. |
-| v83     | no          | **Sends that name their target plugin, and a hook flag.** `SendPacketToServerPlugin` and `SendPacketToClientPlugin`, appended to `IPluginNetworkChannel`; reach them with `PluginOptSendToServerPlugin` and `PluginOptSendToClientPlugin`. Also the `PluginInfo::mapFlags` bit `PLUGIN_HANDLES_HOST_DENY`: while a server has a plugin turned off as a whole, the loader skips its hooks unless it sets the bit. See [When a server turns your plugin off](#when-a-server-turns-your-plugin-off). |
+| v83     | no          | **Sends that name their target plugin, and a hook flag (ModLoader 1.28.0 or newer).** `SendPacketToServerPlugin` and `SendPacketToClientPlugin`, appended to `IPluginNetworkChannel`; reach them with `PluginOptSendToServerPlugin` and `PluginOptSendToClientPlugin`. Also the `PluginInfo::mapFlags` bit `PLUGIN_HANDLES_HOST_DENY`: while a server has a plugin turned off as a whole, the loader skips its hooks unless it sets the bit. See [When a server turns your plugin off](#when-a-server-turns-your-plugin-off). |
 
 The current `PLUGIN_INTERFACE_VERSION_MIN` is **70** and `PLUGIN_INTERFACE_VERSION_MAX` is **83** (see `plugin_interface.h` for the authoritative value and full per-version changelog comments).
 
