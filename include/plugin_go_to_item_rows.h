@@ -583,16 +583,19 @@ namespace GoToItemRows
 		if (count > 0)
 		{
 			imgui->TableSetColumnIndex(columns.distance);
+			// The button comes first. A disabled item still takes the hover from any item
+			// submitted after it over the same spot, so the reserve below must not be the
+			// first one there or "Close" would never see the mouse.
+			float x = 0.0f, y = 0.0f;
+			imgui->GetCursorScreenPos(&x, &y);
+			if (imgui->Button(wasOpen ? "Close" : "Locations"))
+				open = !wasOpen;
 			if (wasOpen)
 			{
 				// "Close" is narrower than "Locations": hold the closed width under it.
-				float x = 0.0f, y = 0.0f;
-				imgui->GetCursorScreenPos(&x, &y);
-				detail::ReserveButton(imgui, "Locations##reserve", false);
 				imgui->SetCursorScreenPos(x, y);
+				detail::ReserveButton(imgui, "Locations##reserve", false);
 			}
-			if (imgui->Button(wasOpen ? "Close" : "Locations"))
-				open = !wasOpen;
 			// The rows below put "Only" buttons here while the list is open.
 			imgui->TableSetColumnIndex(columns.only);
 			detail::ReserveButton(imgui, "Only##reserve", true);
