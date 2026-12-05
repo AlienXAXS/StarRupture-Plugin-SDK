@@ -3606,7 +3606,7 @@ struct PluginObjectInfo
 	int32_t  objectIndex;
 };
 
-// Filters layered on top of the existing BeginDestroyed/FinishDestroyed skip,
+// Filters layered on top of the walker's dead-object skip,
 // so plugins never need to know raw EObjectFlags bit values themselves.
 enum PluginObjectLookupMode : int32_t
 {
@@ -3615,6 +3615,15 @@ enum PluginObjectLookupMode : int32_t
 	PluginObjectLookup_CDOOnly      = 2, // only ClassDefaultObject
 };
 
+// What the walker guarantees: no object it returns (nor a class or function
+// ResolveUFunction returns) is marked as garbage / pending kill or has started
+// being destroyed. So a destroyed actor or component that the GC has not freed
+// yet is not returned. An object the GC has found unreachable without anyone
+// marking it as garbage is not detected.
+//
+// That holds at the moment of the call only. A pointer kept past the tick can
+// die or be reused: keep an ObjectRef (the SDK's object_ref.h) and use what its
+// Get() returns.
 struct IPluginObjectWalker
 {
 	// True once GObjects is populated (i.e. after EngineInit). Plugins must

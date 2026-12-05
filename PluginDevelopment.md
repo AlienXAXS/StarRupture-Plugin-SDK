@@ -2739,6 +2739,8 @@ Fires for any crafting building type -- Crafter, Forge, Refinery, Factory, Assem
 
 **Caller-buffer API:** `WalkAllObjectsInto`, `FindObjectsByClassNameInto`, and `FindObjectsByNameInto` fill a plugin-owned `PluginObjectInfo` array you pass in -- nothing is allocated by the modloader, so no memory crosses the DLL boundary in either direction (same pattern as `IPluginHookScanner`'s `FindAllPatternsInMainModule`). Each returns the **total** match count, which may exceed the buffer's `capacity` if there were more matches than you had room for; compare the return value against `capacity` to detect truncation and re-call with a bigger buffer if you need every match.
 
+**Destroyed objects are skipped:** no object the walker returns (nor a class or function `ResolveUFunction` returns) is marked as garbage / pending kill or has started being destroyed, so a destroyed actor or component that the GC has not freed yet is not returned (older ModLoaders skip only objects that have started being destroyed). An object the GC has found unreachable without anyone marking it as garbage is not detected. This holds at the moment of the call only: to keep an object past the tick, hold an `ObjectRef` (`object_ref.h`) and use what its `Get()` returns.
+
 **Lookup mode:** every find/walk function takes a `PluginObjectLookupMode` so you don't need to know raw `EObjectFlags` bit values to skip template objects:
 
 ```cpp
