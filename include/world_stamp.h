@@ -1,4 +1,5 @@
 #pragma once
+#include <Engine_classes.hpp>
 #include <object_ref.h>
 
 // Which world a cache was built for.
