@@ -40,15 +40,23 @@ namespace SDK
 		TUObjectArray* operator->() { return &Array; }
 	};
 
+	struct FName
+	{
+		int32 ComparisonIndex = 0;
+		uint32_t Number = 0;
+	};
+
 	class UObject
 	{
 	public:
 		int32        Index = -1;
 		UClass*      Class = nullptr;
 		EObjectFlags Flags = EObjectFlags::NoFlags;
+		FName        Name;
 
 		static inline TUObjectArrayWrapper GObjects;
 	};
 
 	class UClass : public UObject {};
+	class UWorld : public UObject {};
 }

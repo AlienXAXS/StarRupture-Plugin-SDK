@@ -2,6 +2,7 @@
 #include <Basic.hpp>
 #include <CoreUObject_classes.hpp>
 #include <cstdint>
+#include <cstring>
 
 // A UObject reference that is safe to keep past the tick it was read on.
 //
@@ -10,13 +11,14 @@
 // handed to a new object, and writing through the old pointer then corrupts
 // whatever lives there now. try/catch does not catch that.
 //
-// ObjectRef keeps the object's GObjects slot and class next to the pointer.
-// Get() hands the pointer back only while that slot still holds the same
-// object, of the same class, that has not been marked as garbage or started
-// destroying. If a new object of the same class is later created at the same
-// address and takes the same slot, Get() returns it: it is a live object of
-// the right type, so it is safe to use, but it is not the one that was
-// recorded. The slot table's chunks are never freed, so reading the slot is
+// ObjectRef keeps the object's GObjects slot, class and name next to the
+// pointer. Get() hands the pointer back only while that slot still holds the
+// same object, of the same class and name, that has not been marked as garbage
+// or started destroying. So a renamed object reads as gone. If a new object of
+// the same class and name is later created at the same address and takes the
+// same slot, Get() returns it: it is a live object of the right type, so it is
+// safe to use, but it is not the one that was recorded (for a cache that has to
+// tell worlds apart, see world_stamp.h). The slot table's chunks are never freed, so reading the slot is
 // safe even after the object is gone, and the object itself is only touched
 // once the slot says it is still there.
 //
@@ -41,6 +43,7 @@ public:
         m_obj   = obj;
         m_index = obj ? obj->Index : -1;
         m_class = obj ? obj->Class : nullptr;
+        m_name  = obj ? NameBits(obj) : 0;
     }
 
     void Reset() { Set(nullptr); }
@@ -51,7 +54,8 @@ public:
     // liveness.
     bool operator==(const ObjectRef& other) const
     {
-        return m_obj == other.m_obj && m_index == other.m_index && m_class == other.m_class;
+        return m_obj == other.m_obj && m_index == other.m_index && m_class == other.m_class
+            && m_name == other.m_name;
     }
     bool operator!=(const ObjectRef& other) const { return !(*this == other); }
 
@@ -63,7 +67,7 @@ public:
         if (SDK::UObject::GObjects->GetByIndex(m_index) != m_obj)
             return nullptr;
 
-        if (m_obj->Class != m_class)
+        if (m_obj->Class != m_class || NameBits(m_obj) != m_name)
             return nullptr;
 
         constexpr uint32_t kDeadFlags =
@@ -77,7 +81,16 @@ public:
     }
 
 private:
+    static uint64_t NameBits(const T* obj)
+    {
+        static_assert(sizeof(obj->Name) == sizeof(uint64_t), "FName is the 8-byte index and number");
+        uint64_t bits = 0;
+        std::memcpy(&bits, &obj->Name, sizeof(bits));
+        return bits;
+    }
+
     T*                m_obj   = nullptr;
     int32_t           m_index = -1;
     const SDK::UClass* m_class = nullptr;
+    uint64_t          m_name  = 0;
 };

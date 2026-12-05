@@ -1,7 +1,8 @@
 // ObjectRef tests. A console program: the helper only reads the object's
-// Index, Class and Flags and the GObjects slot table, so a stand-in for those
+// Index, Class, Name and Flags and the GObjects slot table, so a stand-in for those
 // (stubs/Basic.hpp) is enough and no game is needed.
 #include <object_ref.h>
+#include <world_stamp.h>
 
 #include <cstdio>
 #include <type_traits>
@@ -40,7 +41,7 @@ static void Place(UObject& obj, int32 index, UClass* cls)
 int main()
 {
 	static_assert(std::is_trivially_copyable_v<ObjectRef<UObject>>, "ObjectRef is a plain value");
-	static_assert(sizeof(ObjectRef<UObject>) <= 24, "ObjectRef stays small");
+	static_assert(sizeof(ObjectRef<UObject>) <= 32, "ObjectRef stays small");
 
 	printf("validity\n");
 	{
@@ -80,8 +81,14 @@ int main()
 		Check(ref.Get() == nullptr, "same slot and address, class changed: null");
 		a.Class = &g_classA;
 
-		// Known limit: a new object of the same class built at the same address
-		// and slot (here, the old one dying and being rebuilt in place) is
+		// The same address, slot and class reused under another name.
+		a.Name.Number = 1;
+		Check(ref.Get() == nullptr, "same slot and class, name changed: null");
+		Check(ref != ObjectRef<UActor>(&a), "same slot and class, another name: not equal");
+		a.Name.Number = 0;
+
+		// Known limit: a new object of the same class and name built at the same
+		// address and slot (here, the old one dying and being rebuilt in place) is
 		// indistinguishable from the recorded one. It is live and typed right.
 		a.Flags = EObjectFlags::BeginDestroyed;
 		Check(ref.Get() == nullptr, "dying: null");
@@ -125,6 +132,24 @@ int main()
 
 		ObjectRef<UObject> base(&a);
 		Check(base.Get() == &a, "ObjectRef<UObject> over a derived object");
+	}
+
+	printf("world stamp\n");
+	{
+		UWorld w;
+		Place(w, 13, &g_classA);
+		WorldStamp stamp;
+		Check(stamp.Changed(&w), "first world: changed");
+		Check(!stamp.Changed(&w), "same world: unchanged");
+		WorldStamp::Advance();
+		Check(stamp.Changed(&w), "world ended, same address and name: changed");
+		Check(!stamp.Changed(&w), "recorded again: unchanged");
+		w.Name.Number = 2;
+		Check(stamp.Changed(&w), "another world at the address: changed");
+		Check(stamp.Changed(nullptr), "no world: changed");
+		stamp.Changed(&w);
+		stamp.Reset();
+		Check(stamp.Changed(&w), "Reset: changed");
 	}
 
 	printf("\n%d checks, %d failed\n", g_checks, g_failed);

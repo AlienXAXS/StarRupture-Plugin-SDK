@@ -12,6 +12,7 @@ Making one DLL run on every game build? Start with [MultiVersionGuide.md](MultiV
 | `include/plugin_network_helpers.h` | Typed helpers for sending and receiving network packets |
 | `include/plugin_map.h` | Helpers for game functions, members and globals from the loader's version map (v72) |
 | `include/plugin_version_map.h` | `plugin_map.h` plus the plugin's own rows from a generated `version_map.generated.h` |
+| `include/world_stamp.h` | `WorldStamp`: tells a world-bound cache that the world changed, even at a recycled address |
 | `include/object_ref.h` | `ObjectRef<T>`: a UObject reference that is safe to keep past the tick it was read on |
 | `include/item_icons.h` | `ItemIcons::Loader`: loads item icons the first time they are drawn, a few per tick (`icon_requests.h` is its request queue) |
 | `include/plugin_images.h` | `PluginImages::Image`: draws an image from the loader's image library, or reserves its space while it loads (interface 77, loader 1.24.0 or newer) |
@@ -100,7 +101,7 @@ The `ExamplePlugin/` files demonstrate the full pattern.
 
 ## Keeping a UObject across ticks
 
-A raw `UObject*` held past the tick that fetched it can dangle: the object may be garbage collected and its memory handed to a new object, and a write through the old pointer corrupts whatever lives there now. `include/object_ref.h` is a header-only `ObjectRef<T>` for this. It records the object's `GObjects` slot and class next to the pointer, and `Get()` returns the pointer only while the slot still holds that object, of that class, not marked destroyed or garbage. (If a new object of the same class later takes the same address and slot, `Get()` returns it: it is live and safe to use, but it is not the one you recorded.) It needs no loader support, so it works with any loader version.
+A raw `UObject*` held past the tick that fetched it can dangle: the object may be garbage collected and its memory handed to a new object, and a write through the old pointer corrupts whatever lives there now. `include/object_ref.h` is a header-only `ObjectRef<T>` for this. It records the object's `GObjects` slot, class and name next to the pointer, and `Get()` returns the pointer only while the slot still holds that object, of that class and name, not marked destroyed or garbage. (If a new object of the same class and name later takes the same address and slot, `Get()` returns it: it is live and safe to use, but it is not the one you recorded.) It needs no loader support, so it works with any loader version.
 
 ```cpp
 #include <object_ref.h>
@@ -113,6 +114,8 @@ if (SDK::UAudioComponent* c = m_audio.Get())   // nullptr once it is gone or its
 ```
 
 `Reset()` clears it, and references are small, trivially copyable, and compare with `==`. Call `Get()` on the game thread (the `Tick` callback, not a render callback), since that is the thread that frees objects. It includes `Basic.hpp` and `CoreUObject_classes.hpp` from the game SDK. The tests in `Tests/ObjectRefTests/` build without the game, against stand-ins for those headers.
+
+`include/world_stamp.h` is for a cache built for one world. A new world can have the old one's address and name, so do not key on the pointer: call `WorldStamp::Advance()` from your world begin and end play callbacks, keep a `WorldStamp` next to the cache, and re-resolve when `Changed(world)` returns true. Header-only, no loader support needed.
 
 ## Saved presets
 
